@@ -1303,6 +1303,82 @@ check(
 );
 
 check(
+  "a partial scan names WHICH sessions failed and separates permanent corruption from a timeout",
+  () => {
+    // The count alone leaves the user stuck: a timeout clears on retry, a log
+    // the format reader refuses never does. The banner must say which is which
+    // and name the sessions, without turning into a wall of text by default.
+    const scan = {
+      failed: 2,
+      skipped: 2,
+      sessionsTotal: 40,
+      failures: [
+        {
+          id: "session-354a2bc7-734e-4495-aaf4-03a0d2e64a85",
+          title: "Side: 阿里云 OSS 费用",
+          workspace: "E:\\FILES FOR DSH",
+          isSubagent: true,
+          fromCache: false,
+          reason: "unreadable",
+          message: "stored log is corrupt: SessionFormatError: title messageSeqs must name an earlier event",
+        },
+        {
+          id: "session-11111111-2222-3333-4444-555555555555",
+          title: "",
+          workspace: "",
+          isSubagent: false,
+          fromCache: true,
+          reason: "timeout",
+          message: "timed out after 10000 ms",
+        },
+      ],
+    };
+    const view = renderPage({
+      overview: { ...SAMPLE_OVERVIEW, scan },
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+    });
+    assert.ok(view.text.some((value) => value.includes("2 个活跃会话读取失败")), "the summary count is still there");
+    assert.ok(view.text.some((value) => value.includes("1 个永久不可读")), "permanent failures are called out");
+    assert.ok(view.text.some((value) => value.includes("查看是哪 2 个")), "the summary invites the details");
+    // The list lives inside a native <details>, so the collapsed default costs
+    // no component state and the rows are always in the tree.
+    assert.equal(
+      findNodes(view.tree, (node) => node.type === "details").length,
+      1,
+      "one collapsible banner",
+    );
+    const rows = findNodes(view.tree, (node) => String(node.props.className ?? "").includes("ssp-hint-row"));
+    assert.equal(rows.length, 2, "one row per failed session");
+    assert.ok(view.text.some((value) => value.includes("Side: 阿里云 OSS 费用")), "the titled session is named");
+    assert.ok(view.text.some((value) => value.includes("日志损坏")), "permanent reason chip is translated");
+    assert.ok(view.text.some((value) => value.includes("读取超时")), "timeout reason chip is translated");
+    assert.ok(view.text.some((value) => value.includes("timed out after 10000 ms")), "the raw reason is shown");
+  },
+  "partial hint detail",
+);
+
+check(
+  "a host that predates the failure list still renders the plain count hint",
+  () => {
+    // Older payloads carry `scan.failed` without `scan.failures`; the banner
+    // must degrade to the old one-liner instead of rendering an empty list.
+    const view = renderPage({
+      overview: { ...SAMPLE_OVERVIEW, scan: { failed: 1, skipped: 0, sessionsTotal: 9 } },
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+    });
+    assert.ok(view.text.some((value) => value.includes("1 个活跃会话读取失败")), "count is reported");
+    assert.equal(
+      findNodes(view.tree, (node) => String(node.props.className ?? "").includes("ssp-hint-toggle")).length,
+      0,
+      "no toggle is offered when the host sent no detail",
+    );
+  },
+  "partial hint legacy",
+);
+
+check(
   "the search cost is never folded into the other-model bucket (AUDIT #3)",
   () => {
     // 11 priced models + the synthetic search row: the search row has its own

@@ -756,7 +756,53 @@ check(
   },
   `failed=1 skipped=1 scanned=1/2`,
 );
+check(
+  "overview: a failed read also names the session and its failure class",
+  () => {
+    // A bare count is a dead end. The payload must identify the session and say
+    // whether retrying could ever help, or the user has nothing to act on.
+    assert.equal(Array.isArray(partialOverview.scan.failures), true, "failure list is present");
+    assert.equal(partialOverview.scan.failures.length, 1, "exactly the one failed session is listed");
+    const entry = partialOverview.scan.failures[0];
+    assert.equal(typeof entry.id, "string", "the session id is named");
+    assert.ok(entry.id !== "", "the id is non-empty");
+    assert.equal(entry.reason, "unknown", "an uncategorised error is not mislabelled");
+    assert.equal(entry.fromCache, false, "nothing was cached for it");
+    assert.ok(String(entry.message).includes("session locked"), "the raw message survives");
+  },
+  `failure named ${partialOverview.scan.failures?.[0]?.id ?? "?"}`,
+);
 for (const dispose of partialBoot.disposers) dispose();
+
+// ---------------------------------------------------------------------------
+// Failure classification: a refused log is permanent, a timeout is not
+// ---------------------------------------------------------------------------
+const permanentBoot = createFakeContext();
+const permanentReadSession = permanentBoot.ctx.sessionQuery.readSession;
+let permanentAttempts = 0;
+permanentBoot.ctx.sessionQuery.readSession = async (id) => {
+  permanentAttempts += 1;
+  if (permanentAttempts === 1) {
+    throw new Error(
+      'session "x": stored log is corrupt: SessionFormatError: title messageSeqs must name an earlier event',
+    );
+  }
+  return permanentReadSession(id);
+};
+apply(permanentBoot.ctx, { ttlMs: 0, usdRate: 7.1 });
+const permanentOverview = bodyOf(
+  await callRoute(permanentBoot.routes.find((route) => route.path === OVERVIEW_PATH), { url: `${OVERVIEW_PATH}?window=7d` }),
+);
+check(
+  "overview: a corrupt stored log is classed unreadable, not lumped in with transient errors",
+  () => {
+    const entry = permanentOverview.scan.failures[0];
+    assert.equal(permanentOverview.scan.failures.length, 1, "one failure is listed");
+    assert.equal(entry.reason, "unreadable", "a format refusal is permanent");
+  },
+  `reason=${permanentOverview.scan.failures?.[0]?.reason ?? "?"}`,
+);
+for (const dispose of permanentBoot.disposers) dispose();
 
 // ---------------------------------------------------------------------------
 // Fork dedupe: `inheritedEventCount` prefixes must not be counted again

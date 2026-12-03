@@ -32,6 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 const CDP = path.join(HERE, "cdp.mjs");
@@ -89,6 +90,9 @@ function run(args, { allowFailure = true } = {}) {
 	}
 }
 
+/** Base URL of the running DSH WebUI, including its auth token when it has one. */
+const BASE_URL = String(flags.get("url") ?? process.env.DSH_QA_URL ?? "http://127.0.0.1:2820/");
+
 const KPI_READY = `(() => {
 	const v = [...document.querySelectorAll('.ssp-stat .ssp-value-num')];
 	return v.length >= 4 && v.every((n) => { const t = (n.textContent || '').trim(); return t !== '' && t !== '—'; });
@@ -98,7 +102,7 @@ function openPanel({ file, until = KPI_READY, width = 1366, height = 900, over =
 	// A fresh navigation is required between cases: the panel is a route inside the
 	// SPA, so clicking the sidebar again re-uses the mounted component and would keep
 	// the previous case's data (and never re-issue the mocked requests).
-	if (reload) run(["open", "http://127.0.0.1:2820/", "--settle", "450", "--width", String(width), "--height", String(height)]);
+	if (reload) run(["open", BASE_URL, "--settle", "450", "--width", String(width), "--height", String(height)]);
 	const args = [
 		"open-panel",
 		"--text", "肥鱼用量分析",

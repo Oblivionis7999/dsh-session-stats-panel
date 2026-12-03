@@ -1156,7 +1156,24 @@ const OPEN_PANEL_SCRIPT = (text, until, timeoutMs) => `(async () => {
 	};
 	const texts = Array.from(document.querySelectorAll('button,[role="button"],a'));
 	const matches = texts.filter((el) => visible(el) && (el.innerText || el.getAttribute('aria-label') || '').includes(needle));
-	const button = matches.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0] || null;
+	let button = matches.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0] || null;
+	// Narrow viewports put the sidebar in a drawer: the entries exist in the DOM
+	// but measure 0x0, so the lookup above finds nothing clickable. Try the
+	// sidebar's own expander before declaring the panel missing.
+	if (!button) {
+		const expanders = Array.from(document.querySelectorAll('button,[role="button"]')).filter((el) => {
+			const label = el.getAttribute('aria-label') || el.getAttribute('title') || '';
+			return /展开|expand|打开侧栏|打开侧边栏|open sidebar/i.test(label) && el.getBoundingClientRect().width > 0;
+		});
+		for (const expander of expanders) {
+			expander.click();
+			await sleep(180);
+			const retry = Array.from(document.querySelectorAll('button,[role="button"],a'))
+				.filter((el) => visible(el) && (el.innerText || el.getAttribute('aria-label') || '').includes(needle))
+				.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0] || null;
+			if (retry) { button = retry; break; }
+		}
+	}
 	if (!button) return { ok: false, reason: 'panel-button-not-found', needle, candidates: matches.length };
 	button.scrollIntoView({ block: 'center' });
 	button.click();

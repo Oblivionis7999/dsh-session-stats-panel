@@ -10,7 +10,7 @@
   <p><b>零第三方依赖</b> · 图表全是手写 SVG · 只读本机会话日志，不上传</p>
 
   <p>
-    <a href="https://www.npmjs.com/package/dsh-session-stats-panel"><img src="https://img.shields.io/badge/version-3.1.2-12b886" alt="Version"></a>
+    <a href="https://www.npmjs.com/package/dsh-session-stats-panel"><img src="https://img.shields.io/badge/version-3.1.3-12b886" alt="Version"></a>
     <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.1--rc.5-12b886" alt="DSH">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/Oblivionis7999/dsh-session-stats-panel?color=12b886" alt="License"></a>
     <a href="https://github.com/Oblivionis7999/dsh-session-stats-panel/stargazers"><img src="https://img.shields.io/github/stars/Oblivionis7999/dsh-session-stats-panel?color=12b886" alt="Stars"></a>
@@ -239,6 +239,7 @@ dsh-session-stats-panel/
 
 | 版本 | 主要改动 |
 | --- | --- |
+| **3.1.3** | 读取失败的会话不再只报一个数字：面板顶部那条提示可以展开，列出是哪几个会话、标题是什么、失败原因分三类——读取超时（重试可能好）、日志损坏（DSH 自己也打不开，重试永远不会好）、其他。宿主侧 `overview.scan.failures` 带 `id / title / workspace / isSubagent / fromCache / reason / message`，客户端用原生 `<details>` 折叠，默认只占一行 |
 | **3.1.2** | 修全仓审计的 4 条问题：非法 `window` 不再返回空数据（如 `?window=__proto__` 回落到默认档）；读不出来的会话会在面板上提示「N 个活跃会话暂未计入」，不再静默少算；模型超过 10 个时「其他」桶不再把搜索费重复计一次；QA 脚本落盘前对 token 打码。价目刷新到 `vendor-official-2026-11-16`：补上 GPT-6 Astra，以及 Claude Fable 5.2 / Mythos 5.x / Opus 5 / Opus 4.5–4.8 / Sonnet 5 / Haiku 4.5；Claude 的兜底匹配按代号收窄，避免 Opus 5 被算成 5.5 的价 |
 | 3.1.1 | 打包修复：`tools/fixtures/events-sample.json` 进包，从 npm 安装后自检不再缺 fixture |
 | 3.1.0 | 删掉 K 线数据层；新增热力日历、工具/命令/技能三榜、会话列表、今日概览、成本预测、分块加载；重做品牌与图标 |

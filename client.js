@@ -175,7 +175,22 @@ body[data-ds-dark-theme] .ssp-model-bar-fill{filter:brightness(1.12) saturate(1.
 .ssp-today-flat{color:var(--ssp-text-3)}
 .ssp-today-empty{font-size:12px;line-height:18px;color:var(--ssp-text-3);grid-column:1/-1}
 .ssp-hint{display:flex;align-items:center;gap:8px;margin-bottom:12px;padding:7px 12px;border:1px solid var(--ssp-border);border-radius:10px;background:var(--ssp-hover);color:var(--ssp-text-3);font-size:11px;line-height:16px}
+details.ssp-hint{display:block}
+details.ssp-hint>summary.ssp-hint-head{margin:-7px -12px;padding:7px 12px}
 .ssp-hint::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:#f2c14e}
+.ssp-hint-col{display:flex;flex-direction:column;align-items:stretch;gap:6px}
+.ssp-hint-col>summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none}
+.ssp-hint-col>summary::-webkit-details-marker{display:none}
+.ssp-hint-head{display:flex;align-items:center;gap:8px}
+.ssp-hint-head::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:#f2c14e}
+.ssp-hint-toggle{flex:none;color:var(--ssp-text-3);font-size:11px;text-decoration:underline dotted;text-underline-offset:2px}
+.ssp-hint-col[open] .ssp-hint-toggle{visibility:hidden}
+.ssp-hint-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px;max-height:150px;overflow:auto}
+.ssp-hint-row{display:flex;align-items:baseline;gap:6px;min-width:0}
+.ssp-hint-name{flex:none;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ssp-text)}
+.ssp-hint-id{flex:none;color:var(--ssp-text-3);font-family:var(--ssp-mono,ui-monospace,monospace);font-size:10px;opacity:.75}
+.ssp-hint-reason{flex:none;padding:0 5px;border-radius:4px;background:var(--ssp-border);font-size:10px}
+.ssp-hint-msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ssp-text-3)}
 /* ---- forecast tail beside the daily bars ---- */
 .ssp-chart-wrap{display:flex;align-items:flex-start;gap:12px;margin-top:18px}
 .ssp-bars-wrap{flex:1;min-width:0}
@@ -404,6 +419,12 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			"state.emptyChunk": "数据暂不可用",
 			"state.heavyStale": "慢数据刷新失败：{message} · 卡片显示的是上一次结果",
 			"state.partial": "{failed} 个活跃会话读取失败，暂未计入（共 {total} 个），总量偏低",
+			"state.partialShow": "查看是哪 {count} 个",
+			"state.partialHide": "收起明细",
+			"state.partialPermanent": "{count} 个永久不可读",
+			"state.reason.timeout": "读取超时",
+			"state.reason.unreadable": "日志损坏",
+			"state.reason.unknown": "读取失败",
 			"today.title": "今日概览",
 			"today.sub": "按自然日 · 对比昨日",
 			"today.delta": "{arrow} {value}",
@@ -546,6 +567,12 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			"state.emptyChunk": "Data unavailable",
 			"state.heavyStale": "Slow data refresh failed: {message} · cards still show the previous result",
 			"state.partial": "{failed} active sessions could not be read and are not counted (of {total}); totals are low",
+			"state.partialShow": "Show which {count}",
+			"state.partialHide": "Hide details",
+			"state.partialPermanent": "{count} permanently unreadable",
+			"state.reason.timeout": "timed out",
+			"state.reason.unreadable": "corrupt log",
+			"state.reason.unknown": "read failed",
 			"today.title": "Today",
 			"today.sub": "Calendar day · vs yesterday",
 			"today.delta": "{arrow} {value}",
@@ -1807,6 +1834,58 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			);
 		}
 
+		/**
+		 * Banner for a partial scan.
+		 *
+		 * The one-line count is the summary; the detail list is what makes it
+		 * actionable. A rejected read is either transient (retrying may work) or
+		 * the stored log being refused by DSH's own reader (retrying never works,
+		 * and the session will not open in the DSH UI either) — naming the
+		 * sessions is the difference between "totals are low" and "these four
+		 * Side Chat logs are dead, here is what to do".
+		 *
+		 * Uses a native `<details>` so the collapsed default needs no component
+		 * state: the summary reads as a sentence, and expanding it costs nothing.
+		 * @param {{t: Function, scan: object|null, failed: number}} props - dictionary binder, scan block, failed count.
+		 * @returns {object} the banner element.
+		 */
+		function ScanFailures({ t, scan, failed }) {
+			const failures = Array.isArray(scan?.failures) ? scan.failures : [];
+			const total = Number(scan?.sessionsTotal) || 0;
+			// `failed` is authoritative for the count (it also covers a payload from
+			// a host that predates the detail list).
+			const summary = t("state.partial", { failed, total });
+			if (failures.length === 0) {
+				return h("div", { className: "ssp-hint", role: "status" }, summary);
+			}
+			const permanent = failures.filter((entry) => entry.reason === "unreadable").length;
+			return h(
+				"details",
+				{ className: "ssp-hint ssp-hint-col", role: "status", "data-testid": "ssp-scan-failures" },
+				h(
+					"summary",
+					{ className: "ssp-hint-head" },
+					h("span", null, summary),
+					permanent > 0 ? h("span", { className: "ssp-hint-reason" }, t("state.partialPermanent", { count: permanent })) : null,
+					h("span", { className: "ssp-hint-toggle" }, t("state.partialShow", { count: failures.length })),
+				),
+				h(
+					"ul",
+					{ className: "ssp-hint-list" },
+					failures.map((entry) =>
+						h(
+							"li",
+							{ key: entry.id, className: "ssp-hint-row" },
+							h("span", { className: "ssp-hint-name", title: entry.id }, entry.title !== "" ? entry.title : entry.id),
+							h("span", { className: "ssp-hint-id" }, entry.id.slice(0, 8)),
+							h("span", { className: "ssp-hint-reason" }, t(`state.reason.${entry.reason}`)),
+							h("span", { className: "ssp-hint-msg", title: entry.message }, entry.message),
+						),
+					),
+				),
+			);
+		}
+
 		/** "分析中" plus three pulsing dots for cards whose chunk has not landed yet. */
 		function AnalyzingDots({ t }) {
 			return h(
@@ -2279,11 +2358,7 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 								),
 							),
 					failedSessions > 0
-						? h(
-								"div",
-								{ className: "ssp-hint", role: "status" },
-								t("state.partial", { failed: failedSessions, total: Number(scan?.sessionsTotal) || 0 }),
-							)
+						? h(ScanFailures, { t, scan, failed: failedSessions })
 						: null,
 					heavy.error !== null
 						? h("div", { className: "ssp-hint", role: "status" }, t("state.heavyStale", { message: heavy.error }))

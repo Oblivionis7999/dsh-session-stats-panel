@@ -650,20 +650,24 @@ async function main() {
 					sessionsList.every((row) => typeof row.isArchived === "boolean"),
 				);
 				check("session list capped at 100", sessionsList.length <= 100, sessionsList.length);
-				// Dedupe / accounting reconciliation against overview totals (same window).
+				// Session list vs overview: the two do NOT share a unit, so a direct
+				// ratio comparison is meaningless. The list carries each session's
+				// LIFETIME tokens (F2: a card must not shrink when the window
+				// narrows), while overview.totals covers only the requested window —
+				// a long-lived conversation easily dwarfs a 7-day total. What must
+				// hold is the weaker, real invariant: every row is finite and
+				// non-negative, and the window can never count more sessions than
+				// the scan actually read.
 				if (!noInherit && overview && Number.isFinite(overview.totals?.tokens)) {
-					const sumTokens = sessionsList.reduce((sum, row) => sum + (Number(row.tokens) || 0), 0);
-					const ratio = sumTokens / overview.totals.tokens;
 					const scanned = Number(overview.scan?.sessionsScanned) || 0;
-					// The host returns at most SESSION_LIST_LIMIT (100) rows while the
-					// overview covers every scanned session, so a truncated list must
-					// sum to LESS than the total. Only a complete list has to match.
-					const truncated = scanned > sessionsList.length;
-					const ok = truncated ? Number.isFinite(ratio) && ratio > 0 && ratio <= 1.005 : Math.abs(ratio - 1) <= 0.02;
+					const windowSessions = Number(overview.totals?.sessions) || 0;
+					const badRows = sessionsList.filter(
+						(row) => !Number.isFinite(Number(row.tokens)) || Number(row.tokens) < 0,
+					);
 					check(
-						"sessions token sum reconciles with overview.totals",
-						ok,
-						`sessions=${sumTokens.toLocaleString("en-US")} overview=${overview.totals.tokens.toLocaleString("en-US")} ratio=${ratio.toFixed(4)} list=${sessionsList.length}/${scanned}${truncated ? " (truncated, ratio<1 expected)" : ""}`,
+						"session list tokens are finite/non-negative and the window never counts more sessions than were scanned",
+						badRows.length === 0 && windowSessions <= Math.max(scanned, 1),
+						`rows=${sessionsList.length} scanned=${scanned} windowSessions=${windowSessions} badRows=${badRows.length}`,
 					);
 				}
 			} else {
