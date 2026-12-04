@@ -1,21 +1,22 @@
 # HTTP API
 
-宿主半在 DSH 的本地 web 服务上注册三条**只读**路由，浏览器半只消费它们，不写回任何数据。
+宿主半在 DSH 的本地 web 服务上注册四条**只读**路由，浏览器半只消费它们，不写回任何数据。
 
 | 路由 | 内容 | 大致耗时 |
 | --- | --- | --- |
 | `GET /session-stats/api/overview?window=<key>` | 指标卡、每日 / 构成 / 模型明细所需的一切聚合 | 预热后单次 < 100ms 量级，另有 `ttlMs` 响应缓存 |
 | `GET /session-stats/api/heavy?window=<key>` | 热力日历、工具 / 命令 / 技能排行、分会话列表 | 复用同一份扫描结果，只做内存聚合 |
+| `GET /session-stats/api/history` | 整份语料的按天历史（不是窗口） | 复用同一份扫描结果；只读日活层，无额外会话读取 |
 | `GET /session-stats/api/live` | 进程 CPU / 内存 / 事件循环延迟 / 运行时长 | 同步返回、无 I/O |
 
-`window` 取 `24h` / `7d` / `14d` / `30d`，非法值回落到配置里的 `window`（默认 `7d`）。
+`window` 取 `24h` / `7d` / `14d` / `30d`，非法值回落到配置里的 `window`（默认 `7d`）。`history` 不接受 `window`：它固定覆盖整个语料。
 
 ## 通用约定
 
 - **仅回环**：默认只接受 `Host` 为 `127.0.0.1` / `localhost` / `[::1]` 的请求；其余返回 `403`，响应体直接说明该开哪个开关（`allowPrivateHosts` 或 `allowedHosts`）。
 - **只允许 GET**：其它方法返回 `405` 并带 `Allow: GET`。
 - **不缓存**：所有响应都带 `Cache-Control: no-store`，浏览器不会拿到陈旧数据。
-- **错误体**：`{ "ok": false, "error": "<code>", "message": "<人类可读说明>" }`；扫描失败时 `error` 为 `overview_failed` / `heavy_failed` / `live_failed`。
+- **错误体**：`{ "ok": false, "error": "<code>", "message": "<人类可读说明>" }`；扫描失败时 `error` 为 `overview_failed` / `heavy_failed` / `history_failed` / `live_failed`。
 
 ```jsonc
 // 403：Host 不是回环地址
@@ -177,6 +178,20 @@ GET /session-stats/api/heavy?window=7d
   ]
 }
 ```
+
+## GET /session-stats/api/history
+
+整份语料的按自然日历史，给「全部」那一档用。它**不是窗口**：不接受 `window` 参数，也不读 31 天的小时桶，只读日活层。复用同一轮扫描结果，因此打开这个视图不会触发第二次全量读取；响应按 `timeZone` 单独缓存 `ttlMs`。
+
+| 字段 | 说明 |
+| --- | --- |
+| `days[]` | 按日期升序、只含有活动的那几天：`date`（`YYYY-MM-DD`）、`day`（日索引）、`tokens`、`turns`、`sessions`、`costCNY` |
+| `totals` | 序列的汇总：`tokens` / `turns` / `costCNY`。`totals.tokens` 恒等于 `days[].tokens` 之和 |
+| `peakDay` | 用量最高的一天 `{date, tokens}`；没有数据时为 `null` |
+| `coverage` | `from` / `to`（实际覆盖的起止日期，可能为 `null`）、`dayCount`、`retentionDays`（日活保留期） |
+| `scan` | 与 `overview.scan` 同构，含 `failures[]` 明细 |
+
+`coverage` 是刻意暴露的：日活层只保留 `retentionDays` 天，更早的数据已被裁剪。客户端据此如实标出「从哪天开始」，而不是把任何跨度都称作"全部"。
 
 ## GET /session-stats/api/live
 

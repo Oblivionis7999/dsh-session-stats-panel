@@ -10,7 +10,7 @@
   <p><b>零第三方依赖</b> · 图表全是手写 SVG · 只读本机会话日志，不上传</p>
 
   <p>
-    <a href="https://www.npmjs.com/package/dsh-session-stats-panel"><img src="https://img.shields.io/badge/version-3.1.3-12b886" alt="Version"></a>
+    <a href="https://www.npmjs.com/package/dsh-session-stats-panel"><img src="https://img.shields.io/badge/version-3.2.0-12b886" alt="Version"></a>
     <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.1--rc.5-12b886" alt="DSH">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/Oblivionis7999/dsh-session-stats-panel?color=12b886" alt="License"></a>
     <a href="https://github.com/Oblivionis7999/dsh-session-stats-panel/stargazers"><img src="https://img.shields.io/github/stars/Oblivionis7999/dsh-session-stats-panel?color=12b886" alt="Stars"></a>
@@ -65,6 +65,7 @@
 | **Token 与成本环图** | 两个圈：一个看 token 怎么分的（未缓存输入、输出、缓存读、缓存写），一个看钱花在哪个模型上。颜色和下面的明细表对得上 |
 | **成本预测** | 拿最近 30 天的日成本算一条直线，虚线画到月底，标个大概值。有效天数不够 7 天就不画 |
 | **活跃度热力日历** | 最近 8 周，一天一格，颜色越深用量越大。能在 token 和会话数之间切，鼠标停上去看那天的数字。没活动的日子是浅色，不是空着 |
+| **全部历史** | 时间档最后的「全部」不看窗口，看整个语料：历史总 token、总成本、有记录的天数、总轮数，加一条按天的柱状图。底部标出实际覆盖的起止日期和日活保留期——数据从哪天开始是真的，界面不假装更早 |
 | **工具 / 命令 / 技能排行** | 三个榜，按调用次数从多到少排。命令看的是 shell 里跑的第一个词，像 `cd`、`git`；工具那栏还带成功率和平均耗时。名字太长会截断，鼠标停上去看全名 |
 | **分会话列表** | 一个会话一张卡：标题、轮数、步数、token、成本、最后一句提示词。能按标题和提示词搜，能按最近、token、成本排。子会话默认藏起来，可以打开 |
 | **分块加载** | 打开先出指标卡，热力、排行、会话列表后到。切时间档时旧数据不消失，顶上一条进度条 |
@@ -131,7 +132,7 @@ dsh plugin --profile web remove dsh-session-stats-panel
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `window` | `"7d"` | 打开时的默认时间档：`24h` / `7d` / `14d` / `30d` |
+| `window` | `"7d"` | 打开时的默认时间档：`24h` / `7d` / `14d` / `30d`。`all` 是视图不是窗口，不能当默认 |
 | `usdRate` | `7.1` | 人民币换美元的显示汇率，只影响美元显示 |
 | `timeZone` | `"Asia/Shanghai"` | 按哪个时区切天和小时，不在中国就改成自己的区 |
 | `ttlMs` | `60000` | overview 响应缓存；`0` 表示每次请求都重算（会话级增量缓存还生效） |
@@ -153,7 +154,7 @@ dsh plugin --profile web remove dsh-session-stats-panel
 
 | 区域 | 内容 |
 | --- | --- |
-| 顶栏 | 时间档（24h / 7d / 14d / 30d）和币种（人民币 / 美元） |
+| 顶栏 | 时间档（24h / 7d / 14d / 30d / 全部）和币种（人民币 / 美元）。「全部」切的是另一个视图，不是第五个窗口 |
 | 指标卡 | 总 token、预估成本、会话数、缓存命中率，每张下面一行副信息 |
 | 今日概览 | 今天的四个数跟昨天比，带 ▲ / ▼ / `—` |
 | 运行状态 | CPU（进程、整机、核数）、内存、卡不卡（事件循环延迟）、运行了多久、PID 和 Node 版本，底部一条 5 分钟 CPU 曲线 |
@@ -161,6 +162,7 @@ dsh plugin --profile web remove dsh-session-stats-panel
 | 构成环图 | token 四桶的构成，加上按模型的成本占比，中间是总量和金额 |
 | 分模型明细 | 色块、模型名（带 provider）、占比条、token、占比、成本，按 token 从多到少排 |
 | 热力日历 | 最近 8 周的活跃度，token 和会话数两种模式 |
+| 全部历史 | 仅在「全部」档出现：历史总 token / 成本 / 有记录天数 / 总轮数，一条按天的柱状图，底部标覆盖起止日期 |
 | 排行 | 工具、命令、技能各取前十，条形长度按最高值缩放 |
 | 会话列表 | 最多 50 张会话卡，能搜索、能排序，子会话默认藏起来 |
 
@@ -239,6 +241,7 @@ dsh-session-stats-panel/
 
 | 版本 | 主要改动 |
 | --- | --- |
+| **3.2.0** | 新增「全部」历史视图：时间档最后多一个「全部」，切过去看整个语料——历史总 token / 成本 / 有记录天数 / 总轮数，加一条按天的柱状图，底部标出实际覆盖的起止日期。它走独立端点 `/session-stats/api/history`，不占窗口那四个档的计算路径，没点开就不发请求。为让它名副其实，日活保留期从 60 天放宽到 400 天（实测语料已跨 63 天，原保留期会静默切掉最早几天） |
 | **3.1.3** | 读取失败的会话不再只报一个数字：面板顶部那条提示可以展开，列出是哪几个会话、标题是什么、失败原因分三类——读取超时（重试可能好）、日志损坏（DSH 自己也打不开，重试永远不会好）、其他。宿主侧 `overview.scan.failures` 带 `id / title / workspace / isSubagent / fromCache / reason / message`，客户端用原生 `<details>` 折叠，默认只占一行 |
 | **3.1.2** | 修全仓审计的 4 条问题：非法 `window` 不再返回空数据（如 `?window=__proto__` 回落到默认档）；读不出来的会话会在面板上提示「N 个活跃会话暂未计入」，不再静默少算；模型超过 10 个时「其他」桶不再把搜索费重复计一次；QA 脚本落盘前对 token 打码。价目刷新到 `vendor-official-2026-11-16`：补上 GPT-6 Astra，以及 Claude Fable 5.2 / Mythos 5.x / Opus 5 / Opus 4.5–4.8 / Sonnet 5 / Haiku 4.5；Claude 的兜底匹配按代号收窄，避免 Opus 5 被算成 5.5 的价 |
 | 3.1.1 | 打包修复：`tools/fixtures/events-sample.json` 进包，从 npm 安装后自检不再缺 fixture |

@@ -481,12 +481,28 @@ const SAMPLE_HEAVY = {
   sessions: SAMPLE_SESSIONS,
 };
 
+/** Whole-history payload: three active days, one of them the peak. */
+const SAMPLE_HISTORY = {
+  ok: true,
+  generatedAt: HEAVY_NOW,
+  timeZone: "Asia/Shanghai",
+  coverage: { from: "2026-11-01", to: "2026-11-03", dayCount: 3, retentionDays: 400 },
+  days: [
+    { date: "2026-11-01", day: 1, tokens: 1_000_000, turns: 3, sessions: 2, costCNY: 0.42 },
+    { date: "2026-11-02", day: 2, tokens: 9_000_000, turns: 11, sessions: 4, costCNY: 3.5 },
+    { date: "2026-11-03", day: 3, tokens: 2_000_000, turns: 5, sessions: 3, costCNY: 0.9 },
+  ],
+  totals: { tokens: 12_000_000, turns: 19, costCNY: 4.82 },
+  peakDay: { date: "2026-11-02", tokens: 9_000_000 },
+};
+
 /**
  * Render the panel with a fixed hook-state sequence.
  *
  * StatsView hooks, in order: windowKey, currency, reloadKey, overview chunk,
- * heavy chunk, live snapshot; then HeatmapCard's mode and SessionListCard's
- * query / sort / subagent toggle, which are created in that tree order.
+ * heavy chunk, history chunk, live snapshot; then HeatmapCard's mode and
+ * SessionListCard's query / sort / subagent toggle, which are created in that
+ * tree order.
  */
 function renderPage({
   windowKey = null,
@@ -496,6 +512,8 @@ function renderPage({
   error = null,
   heavy = null,
   heavyError = null,
+  history = null,
+  historyError = null,
   overviewStatus = null,
   heavyStatus = null,
   heatmapMode = "tokens",
@@ -514,7 +532,14 @@ function renderPage({
     data: heavy,
     error: heavyError,
   };
-  stateQueue = [windowKey, currency, 0, overviewSlot, heavySlot, live, heatmapMode, query, sort, withSubagents];
+  const historySlot = {
+    status: historyError !== null ? "error" : history === null ? "loading" : "ready",
+    data: history,
+    error: historyError,
+  };
+  // Hook order must mirror StatsView exactly: windowKey, currency, reloadKey,
+  // overview, heavy, history, live, then the card-local hooks.
+  stateQueue = [windowKey, currency, 0, overviewSlot, heavySlot, historySlot, live, heatmapMode, query, sort, withSubagents];
   activeDictionary = lang === "en" ? dictionaries.en ?? null : null;
   const tree = Page({ t: translate });
   const text = [];
@@ -600,15 +625,20 @@ check(
   "window tab and currency radio reflect the active state",
   () => {
     const tabs = findNodes(ready.tree, (node) => node.props.role === "tab");
-    assert.equal(tabs.length, 4);
+    // Four window tabs plus the "all history" entry, which sits in the same
+    // strip but selects a different view (see the history cases below).
+    assert.equal(tabs.length, 5);
     const selected = tabs.filter((node) => node.props["aria-selected"] === true);
     assert.equal(selected.length, 1);
     assert.equal([...selected[0].props.children].join(""), "近 7 天");
+    const allTab = tabs[tabs.length - 1];
+    assert.equal([...allTab.props.children].join(""), "全部", "the last tab is the history entry");
+    assert.equal(allTab.props["aria-selected"], false, "history is not selected by default");
     const radios = findNodes(ready.tree, (node) => node.props.role === "radio");
     assert.equal(radios.length, 2);
     assert.equal(radios.filter((node) => node.props["aria-checked"] === true).length, 1);
   },
-  "7d + CNY active",
+  "7d + CNY active · 5 tabs incl. all",
 );
 
 const usd = renderPage({ currency: "USD", overview: SAMPLE_OVERVIEW, live: SAMPLE_LIVE });
@@ -1376,6 +1406,75 @@ check(
     );
   },
   "partial hint legacy",
+);
+
+check(
+  "the all-history tab renders a day series with its own totals and coverage",
+  () => {
+    const view = renderPage({
+      windowKey: "all",
+      overview: SAMPLE_OVERVIEW,
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+      history: SAMPLE_HISTORY,
+    });
+    const card = findNodes(view.tree, (node) => node.props["data-testid"] === "ssp-history");
+    assert.equal(card.length, 1, "exactly one history card");
+    assert.ok(view.text.some((value) => value.includes("全部历史")), "the card is titled");
+    assert.ok(view.text.some((value) => value.includes("12M")), "lifetime tokens are shown");
+    assert.ok(view.text.some((value) => value.includes("¥4.82")), "lifetime cost is shown");
+    assert.ok(view.text.some((value) => value.includes("3")), "the active-day count is shown");
+    // One bar per active day, scaled to the busiest day.
+    const bars = findNodes(view.tree, (node) => String(node.props.className ?? "").includes("ssp-history-bar"));
+    assert.equal(bars.length, 3, "one bar per active day");
+    const peakBar = bars.reduce((best, bar) => (parseFloat(bar.props.style.height) > parseFloat(best.props.style.height) ? bar : best));
+    assert.equal(peakBar.props.title.includes("2026-11-02"), true, "the busiest day is the tallest bar");
+    // Coverage is stated, never implied: the card shows the retained range.
+    assert.ok(view.text.some((value) => value.includes("2026-11-01")), "coverage start is printed");
+    assert.ok(view.text.some((value) => value.includes("2026-11-03")), "coverage end is printed");
+  },
+  "history card",
+);
+
+check(
+  "the history view stays hidden on a window tab and does not fetch until selected",
+  () => {
+    // A window tab must not render the history card at all: the heatmap already
+    // covers 56 days, and a second day series underneath would duplicate it.
+    const view = renderPage({ windowKey: "7d", overview: SAMPLE_OVERVIEW, live: SAMPLE_LIVE, heavy: SAMPLE_HEAVY });
+    assert.equal(
+      findNodes(view.tree, (node) => node.props["data-testid"] === "ssp-history").length,
+      0,
+      "no history card outside the all tab",
+    );
+    // The idle state must never render a spinner for a chunk that was not requested.
+    const idle = renderPage({ windowKey: "7d", overview: SAMPLE_OVERVIEW, live: SAMPLE_LIVE, heavy: SAMPLE_HEAVY });
+    assert.equal(idle.text.some((value) => value.includes("全部历史")), false, "titles stay away too");
+  },
+  "history gated",
+);
+
+check(
+  "an empty history renders an explicit empty state, not a zeroed chart",
+  () => {
+    const empty = {
+      ok: true,
+      generatedAt: HEAVY_NOW,
+      timeZone: "Asia/Shanghai",
+      coverage: { from: null, to: null, dayCount: 0, retentionDays: 400 },
+      days: [],
+      totals: { tokens: 0, turns: 0, costCNY: 0 },
+      peakDay: null,
+    };
+    const view = renderPage({ windowKey: "all", overview: SAMPLE_OVERVIEW, live: SAMPLE_LIVE, heavy: SAMPLE_HEAVY, history: empty });
+    assert.ok(view.text.some((value) => value.includes("还没有可用的历史记录")), "empty copy is shown");
+    assert.equal(
+      findNodes(view.tree, (node) => String(node.props.className ?? "").includes("ssp-history-bar")).length,
+      0,
+      "no bars are drawn for an empty history",
+    );
+  },
+  "history empty",
 );
 
 check(

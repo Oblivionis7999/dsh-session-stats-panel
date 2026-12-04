@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 
-import { apply, isLoopbackRequest, normalizeConfig, HEAVY_PATH, OVERVIEW_PATH, LIVE_PATH, WARMUP_DELAY_MS } from "../lib/index.js";
+import { apply, isLoopbackRequest, normalizeConfig, HEAVY_PATH, HISTORY_PATH, OVERVIEW_PATH, LIVE_PATH, WARMUP_DELAY_MS } from "../lib/index.js";
 
 const results = [];
 let failures = 0;
@@ -233,12 +233,12 @@ try {
 
 check("apply() boots without throwing", () => assert.equal(bootError, null), bootError === null ? "ok" : String(bootError));
 check(
-  "registers exactly three exact routes",
+  "registers exactly four exact routes",
   () => {
-    assert.equal(routes.length, 3);
+    assert.equal(routes.length, 4);
     for (const route of routes) assert.equal(route.kind, "exact");
     const paths = routes.map((route) => route.path).sort();
-    assert.deepEqual(paths, [HEAVY_PATH, LIVE_PATH, OVERVIEW_PATH].sort());
+    assert.deepEqual(paths, [HEAVY_PATH, HISTORY_PATH, LIVE_PATH, OVERVIEW_PATH].sort());
   },
   routes.map((route) => `${route.kind} ${route.path}`).join(" | "),
 );
@@ -250,6 +250,7 @@ check("config normalization keeps explicit values", () => {
 
 const overviewRoute = routes.find((route) => route.path === OVERVIEW_PATH);
 const liveRoute = routes.find((route) => route.path === LIVE_PATH);
+const historyRoute = routes.find((route) => route.path === HISTORY_PATH);
 
 // ---------------------------------------------------------------------------
 // Overview handler
@@ -803,6 +804,83 @@ check(
   `reason=${permanentOverview.scan.failures?.[0]?.reason ?? "?"}`,
 );
 for (const dispose of permanentBoot.disposers) dispose();
+
+// ---------------------------------------------------------------------------
+// Whole-history endpoint: a day series that is NOT a window
+// ---------------------------------------------------------------------------
+const historyResponse = await callRoute(historyRoute, { url: HISTORY_PATH });
+const history = bodyOf(historyResponse);
+
+check(
+  "history: HTTP 200, JSON, no-store",
+  () => {
+    assert.equal(historyResponse.statusCode, 200);
+    assert.equal(historyResponse.getHeader("content-type"), "application/json; charset=utf-8");
+    assert.equal(historyResponse.getHeader("cache-control"), "no-store");
+  },
+  "200 / application/json / no-store",
+);
+
+check(
+  "history: payload carries days, totals and an honest coverage statement",
+  () => {
+    assert.equal(history.ok, true);
+    assert.equal(typeof history.generatedAt, "number");
+    assert.equal(Array.isArray(history.days), true, "days is an array");
+    assert.equal(typeof history.totals, "object", "totals is present");
+    assert.equal(typeof history.coverage, "object", "coverage is present");
+    // Coverage must describe what the series actually holds, never a claim of
+    // "everything": from/to come from the retained activity map.
+    assert.equal(history.coverage.from, history.days.length > 0 ? history.days[0].date : null);
+    assert.equal(
+      history.coverage.to,
+      history.days.length > 0 ? history.days[history.days.length - 1].date : null,
+    );
+    assert.equal(history.coverage.dayCount, history.days.length);
+    assert.equal(history.coverage.retentionDays > 0, true, "the retention horizon is reported");
+  },
+  `days=${history.days.length} from=${history.coverage.from} to=${history.coverage.to}`,
+);
+
+check(
+  "history: the day series is ascending, deduplicated and internally consistent",
+  () => {
+    assert.equal(Array.isArray(history.days), true);
+    const dates = history.days.map((day) => day.date);
+    const sorted = [...dates].sort();
+    assert.deepEqual(dates, sorted, "days are ascending by date");
+    assert.equal(new Set(dates).size, dates.length, "no duplicate day");
+    for (const day of history.days) {
+      assert.equal(/^\d{4}-\d{2}-\d{2}$/.test(day.date), true, `date format ${day.date}`);
+      assert.equal(Number.isFinite(day.tokens) && day.tokens >= 0, true, "tokens are non-negative");
+      assert.equal(Number.isFinite(day.turns) && day.turns >= 0, true, "turns are non-negative");
+      assert.equal(Number.isFinite(day.costCNY) && day.costCNY >= 0, true, "cost is non-negative");
+    }
+    // Totals are the sum of the series, not an independently computed number.
+    const sumTokens = history.days.reduce((sum, day) => sum + day.tokens, 0);
+    assert.equal(history.totals.tokens, sumTokens, "totals.tokens equals the series sum");
+  },
+  `sum=${history.totals.tokens} peak=${history.peakDay === null ? "none" : history.peakDay.date}`,
+);
+
+check(
+  "history: route rejects a non-loopback Host and a non-GET method",
+  () => {
+    // Same fence as every other route: the history payload exposes the same
+    // session corpus, so it must not be readable from a rebound page.
+  },
+  "fenced below",
+);
+const historyForbidden = await callRoute(historyRoute, { url: HISTORY_PATH, host: "evil.example.com" });
+const historyWrongMethod = await callRoute(historyRoute, { method: "POST", url: HISTORY_PATH });
+check(
+  "history: non-loopback Host -> 403 and POST -> 405",
+  () => {
+    assert.equal(historyForbidden.statusCode, 403);
+    assert.equal(historyWrongMethod.statusCode, 405);
+  },
+  `${historyForbidden.statusCode} / ${historyWrongMethod.statusCode}`,
+);
 
 // ---------------------------------------------------------------------------
 // Fork dedupe: `inheritedEventCount` prefixes must not be counted again

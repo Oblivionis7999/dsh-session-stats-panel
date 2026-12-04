@@ -73,6 +73,18 @@ body[data-ds-dark-theme] .ssp-root{
 .ssp-retry{flex:none;height:24px;padding:0 10px;border:1px solid currentColor;border-radius:12px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
 .ssp-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
 .ssp-card{background:var(--ssp-card);border:1px solid var(--ssp-border);border-radius:var(--ssp-radius);padding:18px 20px 16px;min-width:0}
+/* ---- whole-history view (the "all" tab) ---- */
+.ssp-card-wide{margin-top:14px}
+.ssp-history-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0 16px}
+.ssp-history-cell{display:flex;flex-direction:column;gap:3px;min-width:0}
+.ssp-history-cell-label{font-size:11px;line-height:16px;color:var(--ssp-text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ssp-history-cell-value{font-size:16px;font-weight:600;line-height:22px;font-variant-numeric:tabular-nums}
+.ssp-history-chart{display:flex;align-items:flex-end;gap:2px;overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
+.ssp-history-bar{flex:1 0 3px;min-width:3px;max-width:26px;border-radius:2px 2px 0 0;background:var(--ssp-accent);opacity:.85}
+.ssp-history-bar:hover{opacity:1}
+.ssp-history-foot{display:flex;justify-content:space-between;gap:12px;margin-top:8px;font-size:11px;line-height:16px;color:var(--ssp-text-3);font-variant-numeric:tabular-nums}
+.ssp-tab-all{margin-left:2px}
+@media (max-width:720px){.ssp-history-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ssp-stat{display:flex;flex-direction:column}
 .ssp-stat-head{display:flex;align-items:center;gap:8px;min-width:0}
 .ssp-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;border-radius:8px;background:var(--ssp-accent-soft);color:var(--ssp-accent-strong)}
@@ -327,7 +339,17 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			"window.24h": "近 24 小时",
 			"window.7d": "近 7 天",
 			"window.14d": "近 14 天",
-			"window.30d": "近 30 天",
+						"window.30d": "近 30 天",
+			"window.all": "全部",
+			"history.title": "全部历史",
+			"history.sub": "按自然日 · 覆盖整个语料，不限于窗口",
+			"history.totalTokens": "历史总 Token",
+			"history.totalCost": "历史总成本",
+			"history.activeDays": "有记录的天数",
+			"history.totalTurns": "总轮数",
+			"history.empty": "还没有可用的历史记录",
+			"history.barTip": "{date} · {tokens} tokens · {cost}",
+			"history.coverage": "日活保留 {days} 天",
 			"currency.aria": "显示币种",
 			"currency.cny": "CNY",
 			"currency.usd": "USD",
@@ -475,7 +497,17 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			"window.24h": "Last 24 hours",
 			"window.7d": "Last 7 days",
 			"window.14d": "Last 14 days",
-			"window.30d": "Last 30 days",
+						"window.30d": "Last 30 days",
+			"window.all": "All",
+			"history.title": "All history",
+			"history.sub": "Calendar days · the whole corpus, not a window",
+			"history.totalTokens": "Lifetime tokens",
+			"history.totalCost": "Lifetime cost",
+			"history.activeDays": "Active days",
+			"history.totalTurns": "Total turns",
+			"history.empty": "No history recorded yet",
+			"history.barTip": "{date} · {tokens} tokens · {cost}",
+			"history.coverage": "Daily activity retained for {days} days",
 			"currency.aria": "Display currency",
 			"currency.cny": "CNY",
 			"currency.usd": "USD",
@@ -691,7 +723,18 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 		//#region data hooks
 		const OVERVIEW_URL = "/session-stats/api/overview";
 		const HEAVY_URL = "/session-stats/api/heavy";
+		const HISTORY_URL = "/session-stats/api/history";
 		const LIVE_URL = "/session-stats/api/live";
+
+		/**
+		 * The "all history" pseudo-window.
+		 *
+		 * It is deliberately NOT a member of the host's `WINDOWS` map: those four
+		 * are slices of the 31-day hourly buckets, while this asks for the whole
+		 * retained day series from its own endpoint. Keeping the sentinel outside
+		 * the window list means no window lookup can ever resolve it by accident.
+		 */
+		const ALL_KEY = "all";
 
 		/** Read an array field off a payload that may be absent or malformed. */
 		function arrayOf(payload, key) {
@@ -719,6 +762,9 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 		function useFetch(url, reloadKey) {
 			const [state, setState] = react.useState({ status: "loading", data: null, error: null });
 			react.useEffect(() => {
+				// A null url means "this chunk is not selected": stay idle and issue
+				// no request at all, so an unopened view costs nothing.
+				if (url === null || url === undefined) return undefined;
 				let alive = true;
 				const controller = typeof AbortController === "function" ? new AbortController() : null;
 				setState((previous) => ({
@@ -766,6 +812,23 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 		/** Slow chunk: heatmap, leaderboards and the session list. */
 		function useHeavy(windowKey, reloadKey) {
 			return useFetch(withWindow(HEAVY_URL, windowKey), reloadKey);
+		}
+
+		/**
+		 * Whole-history chunk, fetched only while the "all" tab is selected.
+		 *
+		 * The hook always runs (React requires a stable hook order) but returns an
+		 * idle slot when `active` is false, so the default panel never pays for a
+		 * full-history scan it is not showing.
+		 * @param {string} key - the absolute-history sentinel (`ALL_KEY`).
+		 * @param {number} reloadKey - bump to force a refetch.
+		 * @param {boolean} active - whether the history view is on screen.
+		 * @returns {{status: string, data: object|null, error: string|null}} chunk state.
+		 */
+		function useHistory(key, reloadKey, active) {
+			const slot = useFetch(active ? HISTORY_URL : null, reloadKey);
+			if (!active) return { status: "idle", data: null, error: null };
+			return slot;
 		}
 
 		/** Poll the live process snapshot every 5 seconds while mounted. */
@@ -1886,6 +1949,105 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			);
 		}
 
+		/**
+		 * The whole-history view.
+		 *
+		 * A different question from the four window tabs, so it gets its own card
+		 * rather than a fifth slice of the same charts: those read hourly buckets
+		 * covering 31 days, while this reads the retained day series and covers
+		 * the entire corpus. It states its own coverage instead of implying that
+		 * "all" means from the first session ever.
+		 * @param {{t: Function, history: object, currency: string, symbol: string, placeholder: string, usdRate: number}} props - view inputs.
+		 * @returns {object} the history card.
+		 */
+		function HistoryCard({ t, history, currency, symbol, placeholder, usdRate }) {
+			const slot = history ?? { status: "loading", data: null, error: null };
+			const data = slot.data;
+			if (data === null) {
+				return h(
+					"section",
+					{ className: "ssp-card ssp-card-wide", "data-testid": "ssp-history" },
+					h("div", { className: "ssp-card-head" }, h("h2", { className: "ssp-card-title" }, t("history.title"))),
+					h(
+						"div",
+						{ className: "ssp-quiet" },
+						slot.error !== null && slot.error !== undefined
+							? t("state.error", { message: slot.error })
+							: h(AnalyzingDots, { t }),
+					),
+				);
+			}
+			const days = Array.isArray(data.days) ? data.days : [];
+			const totals = data.totals ?? {};
+			const money = (cny) => (currency === "CNY" ? `¥${formatMoney(cny)}` : `$${formatMoney(cny / usdRate)}`);
+			if (days.length === 0) {
+				return h(
+					"section",
+					{ className: "ssp-card ssp-card-wide", "data-testid": "ssp-history" },
+					h("div", { className: "ssp-card-head" }, h("h2", { className: "ssp-card-title" }, t("history.title"))),
+					h("div", { className: "ssp-quiet" }, t("history.empty")),
+				);
+			}
+			// Bars are scaled to the busiest day so a quiet month stays readable.
+			let peak = 0;
+			for (const day of days) {
+				const tokens = Number(day.tokens) || 0;
+				if (tokens > peak) peak = tokens;
+			}
+			const denominator = peak > 0 ? peak : 1;
+			const chartHeight = 140;
+			const summary = [
+				{ key: "tokens", label: t("history.totalTokens"), value: formatTokens(Number(totals.tokens) || 0) },
+				{ key: "cost", label: t("history.totalCost"), value: money(Number(totals.costCNY) || 0) },
+				{ key: "days", label: t("history.activeDays"), value: String(days.length) },
+				{ key: "turns", label: t("history.totalTurns"), value: formatTokens(Number(totals.turns) || 0) },
+			];
+			return h(
+				"section",
+				{ className: "ssp-card ssp-card-wide", "data-testid": "ssp-history" },
+				h(
+					"div",
+					{ className: "ssp-card-head" },
+					h("h2", { className: "ssp-card-title" }, t("history.title")),
+					h("span", { className: "ssp-card-sub" }, t("history.sub")),
+				),
+				h(
+					"div",
+					{ className: "ssp-history-summary" },
+					summary.map((cell) =>
+						h(
+							"div",
+							{ key: cell.key, className: "ssp-history-cell" },
+							h("span", { className: "ssp-history-cell-label" }, cell.label),
+							h("span", { className: "ssp-history-cell-value" }, cell.value),
+						),
+					),
+				),
+				h(
+					"div",
+					{ className: "ssp-history-chart", style: { height: `${chartHeight}px` } },
+					days.map((day) =>
+						h("div", {
+							key: day.date,
+							className: "ssp-history-bar",
+							style: { height: `${Math.max(1, ((Number(day.tokens) || 0) / denominator) * chartHeight).toFixed(2)}px` },
+							title: t("history.barTip", {
+								date: day.date,
+								tokens: formatTokens(Number(day.tokens) || 0),
+								cost: money(Number(day.costCNY) || 0),
+							}),
+						}),
+					),
+				),
+				h(
+					"div",
+					{ className: "ssp-history-foot" },
+					h("span", null, `${data.coverage?.from ?? days[0].date} → ${data.coverage?.to ?? days[days.length - 1].date}`),
+					h("span", null, t("history.coverage", { days: Number(data.coverage?.retentionDays) || 0 })),
+				),
+			);
+		}
+
 		/** "分析中" plus three pulsing dots for cards whose chunk has not landed yet. */
 		function AnalyzingDots({ t }) {
 			return h(
@@ -2240,10 +2402,15 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			const [windowKey, setWindowKey] = react.useState(null);
 			const [currency, setCurrency] = react.useState("CNY");
 			const [reloadKey, setReloadKey] = react.useState(0);
+			// "All" is not a window: it is a separate day-resolution history view
+			// backed by its own endpoint, because the whole corpus does not fit in
+			// the 31-day hourly buckets the four tabs read.
+			const allMode = windowKey === ALL_KEY;
 			const overview = useOverview(windowKey, reloadKey);
 			// The heavy chunk fires together with the overview one: waiting for the
 			// fast response first would serialise the two and cost the whole lead time.
 			const heavy = useHeavy(windowKey, reloadKey);
+			const history = useHistory(ALL_KEY, reloadKey, allMode);
 			const live = useLive();
 			const data = overview.data;
 			const totals = data !== null && data.totals ? data.totals : null;
@@ -2310,6 +2477,18 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 										},
 										t(`window.${key}`),
 									),
+								),
+								h(
+									"button",
+									{
+										type: "button",
+										role: "tab",
+										className: "ssp-tab ssp-tab-all",
+										"aria-selected": effectiveWindow === ALL_KEY,
+										"data-testid": "ssp-tab-all",
+										onClick: () => setWindowKey(ALL_KEY),
+									},
+									t("window.all"),
 								),
 							),
 							h(
@@ -2462,6 +2641,13 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 						unpricedTokenTotal: unpricedTokens,
 					}),
 					h(HeatmapCard, { t, heatmap, state: heavyState }),
+					// The whole-history view replaces the window charts' subject with
+					// the entire corpus, so it is shown only while "all" is selected:
+					// in a window tab the heatmap already covers 56 days and a second
+					// day series underneath would just duplicate it.
+					allMode
+						? h(HistoryCard, { t, history, currency, symbol, placeholder, usdRate })
+						: null,
 					h(
 						"section",
 						{ className: "ssp-row" },

@@ -1346,15 +1346,26 @@ check(
     const entry = series.find((row) => row.date === new Date(oldDay * DAY_MS).toISOString().slice(0, 10));
     assert.ok(entry !== undefined);
     assert.equal(entry.tokens, 1 * M);
-    // Beyond 60 days the activity map drops the day entirely.
+    // Beyond the retention horizon the activity map drops the day entirely.
+    // The horizon is MAX_DAILY_AGE_MS, widened to a year so the history view
+    // can show a months-long corpus in full; this fixture sits well past it.
     const tooOld = summarizeSessionEvents(
       "session-too-old",
-      [messageEvent({ seq: 1, time: REG_NOW - 70 * DAY_MS, provider: "opencode-go", model: "deepseek-v4.1-flash", input: 1 * M, output: 0 })],
+      [messageEvent({ seq: 1, time: REG_NOW - 500 * DAY_MS, provider: "opencode-go", model: "deepseek-v4.1-flash", input: 1 * M, output: 0 })],
       { now: REG_NOW, zoneOffset: REG_ZONE },
     );
     assert.equal(tooOld.dailyActivity.size, 0);
+    // A day inside the retention horizon but outside the 31-day window horizon
+    // must survive: that gap is exactly what the whole-history view reads.
+    const midHistoric = summarizeSessionEvents(
+      "session-mid-history",
+      [messageEvent({ seq: 1, time: REG_NOW - 120 * DAY_MS, provider: "opencode-go", model: "deepseek-v4.1-flash", input: 2 * M, output: 0 })],
+      { now: REG_NOW, zoneOffset: REG_ZONE },
+    );
+    assert.equal(midHistoric.dailyActivity.size, 1, "120-day activity stays inside the history horizon");
+    assert.equal(midHistoric.hours.size, 0, "but it is far outside the 31-day window buckets");
   },
-  "40-day tokens in heatmap · 70-day dropped",
+  "40-day tokens in heatmap · 500-day dropped · 120-day kept",
 );
 
 check(
