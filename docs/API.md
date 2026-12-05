@@ -183,15 +183,24 @@ GET /session-stats/api/heavy?window=7d
 
 整份语料的按自然日历史，给「全部」那一档用。它**不是窗口**：不接受 `window` 参数，也不读 31 天的小时桶，只读日活层。复用同一轮扫描结果，因此打开这个视图不会触发第二次全量读取；响应按 `timeZone` 单独缓存 `ttlMs`。
 
+两次口径刻意并存：`days[]` / `totals` 描述**保留期内**的日序列（柱状图画的就是它），`totals.lifetime` 是**永不裁剪**的逐会话累计（指标卡读它）。保留期见 `coverage.retentionDays`。
+
 | 字段 | 说明 |
 | --- | --- |
-| `days[]` | 按日期升序、只含有活动的那几天：`date`（`YYYY-MM-DD`）、`day`（日索引）、`tokens`、`turns`、`sessions`、`costCNY` |
-| `totals` | 序列的汇总：`tokens` / `turns` / `costCNY`。`totals.tokens` 恒等于 `days[].tokens` 之和 |
-| `peakDay` | 用量最高的一天 `{date, tokens}`；没有数据时为 `null` |
+| `days[]` | 按日期升序、只含有活动的那几天：`date`（`YYYY-MM-DD`）、`day`（日索引）、`tokens`、`turns`、`sessions`（当天活跃的会话数，**不可相加**）、`costCNY`（只含模型费） |
+| `totals` | 日序列的汇总：`tokens` / `turns` / `costCNY`（= `days[].costCNY` 之和）、`maxDailySessions`（单日最多几个会话）。`totals.tokens` 恒等于 `days[].tokens` 之和。**没有** `sessions`：跨天的会话会被重复计数，那个字段只会是 0 |
+| `totals.lifetime` | 全周期累计：`tokens` / `input` / `output` / `cacheRead` / `cacheWrite` / `costCNY`（**含**官方搜索费）/ `turns` / `searches` / `searchCostCNY` / `sessions` / `cacheHitRate` |
+| `models[]` | 全周期按 route 的行，结构与 `overview.models` 相同（`tokens` / `input` / `costCNY` / `share` / `priceLevel` …），但只有 CNY：展示币种由客户端按 `currency.usdRate` 换算。`searches > 0` 时末尾附一条 `route: "official/server-tool-search"`、`tokens: 0`、`costsOnly: true` 的合成行，所以「成本构成」的合计恒等于 `totals.lifetime.costCNY` |
+| `toolLeaderboard` / `commandLeaderboard` / `skillLeaderboard` | 全周期的三张排行，结构与 `/heavy` 的同名数组一致（工具行另带 `successRate` / `avgMs`）。它们跟着日活保留期走，不是 7 天，也不是窗口 |
+| `peakDay` | 用量最高的一天 `{date, tokens, sessions}`；没有数据时为 `null` |
 | `coverage` | `from` / `to`（实际覆盖的起止日期，可能为 `null`）、`dayCount`、`retentionDays`（日活保留期） |
 | `scan` | 与 `overview.scan` 同构，含 `failures[]` 明细 |
 
+`totals.lifetime.cacheHitRate` 在分母为 0 时返回 `null`，不返回 `0`——`0` 会被读成「全部未命中」，而实际情况是「算不出来」。客户端对 `null` 显示占位符 `—`；有 `input` / `cacheRead` 分量时自行按分量推导。
+
 `coverage` 是刻意暴露的：日活层只保留 `retentionDays` 天，更早的数据已被裁剪。客户端据此如实标出「从哪天开始」，而不是把任何跨度都称作"全部"。
+
+> **`window=all` 不合法。** `all` 不在 `/overview` 与 `/heavy` 支持的 `WINDOWS` 里，传了会被静默回落成配置的默认档（默认 `7d`），响应里的 `window.key` 才是真实档位。客户端在「全部」档请求这两个端点时**不带** `window` 参数，排行榜与指标卡一律改读本端点。
 
 ## GET /session-stats/api/live
 
@@ -221,6 +230,6 @@ GET /session-stats/api/heavy?window=7d
 ## 缓存与增量
 
 - **会话级**：按 `sessionPersistence.list()` 的 revision 判断会话是否变化，只重读变化的会话；没有 persistence 后端时退化为「每会话 `ttlMs`」。
-- **响应级**：`overview` 与 `heavy` 各自按 `window + timeZone` 缓存 `ttlMs`（默认 60s），`ttlMs: 0` 表示每次请求都重算（会话级增量仍生效）。
+- **响应级**：`overview` 与 `heavy` 各自按 `window + timeZone` 缓存 `ttlMs`（默认 60s），`history` 只按 `timeZone` 缓存（它没有窗口维度），`ttlMs: 0` 表示每次请求都重算（会话级增量仍生效）。三个缓存互相独立，切档不会串数据。
 - **预热**：DSH 启动约 2 秒后静默跑一次全量扫描，让第一次打开面板时缓存是热的；失败只写 debug 日志，不影响功能。
-- **读取容错**：单会话读取超时（`readTimeoutMs`，默认 10s）或日志损坏时跳过该会话并记日志，其余照常统计。
+- **读取容错**：单会话读取超时（`readTimeoutMs`，默认 10s）或日志损坏时跳过该会话并记日志，其余照常统计。`listSessions()` 返回非数组（后端契约坏掉）**不会**被当成空语料：按 500 + `history_failed` 报错，否则面板会把「读不到」显示成「没有活动」。

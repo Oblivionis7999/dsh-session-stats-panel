@@ -10,7 +10,7 @@
   <p><b>零第三方依赖</b> · 图表全是手写 SVG · 只读本机会话日志，不上传</p>
 
   <p>
-    <a href="https://www.npmjs.com/package/dsh-session-stats-panel"><img src="https://img.shields.io/badge/version-3.2.1-12b886" alt="Version"></a>
+    <a href="https://www.npmjs.com/package/dsh-session-stats-panel"><img src="https://img.shields.io/badge/version-3.2.2-12b886" alt="Version"></a>
     <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.1--rc.5-12b886" alt="DSH">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/Oblivionis7999/dsh-session-stats-panel?color=12b886" alt="License"></a>
     <a href="https://github.com/Oblivionis7999/dsh-session-stats-panel/stargazers"><img src="https://img.shields.io/github/stars/Oblivionis7999/dsh-session-stats-panel?color=12b886" alt="Stars"></a>
@@ -241,6 +241,7 @@ dsh-session-stats-panel/
 
 | 版本 | 主要改动 |
 | --- | --- |
+| **3.2.2** | 修「全部」档剩下的六处口径错误：① 会话卡的「平均每会话」恒为 `0 tokens`（`history` 派生出的 totals 里没有 `avgTokensPerSession`），同屏顶上正是 4.31B；② 切到 USD 后环图图例、模型表、日柱提示、每日卡合计全是 `$0.00`（`history` 不产出 `costUSD`，而 `formatMoney(undefined)` 返回 `0.00`，不报错只是安静地错）；③ 成本构成里没有「官方搜索」那一片，环尾留缺口、图例百分比合计不到 100%；④ 历史卡读日序列、指标卡读 lifetime，同屏两个「历史总成本」恒差一个搜索费；⑤ 三张排行榜仍从 `/heavy?window=all` 取数——宿主不认 `all`，实际是近 7 天，而卡片标题里没有任何窗口字样；⑥ 全部档仍在发这个非法请求。排行榜的日明细保留期同时从 31 天放宽到 400 天（实测条目 ×1.38、约 0.5 MB），现在真是全周期。`totals.sessions` 这个恒零字段删掉，换成 `peakDay.sessions`；`cacheHitRate` 算不出来时宿主返回 `null` 而不是 `0`。宿主侧补了防御：`Infinity`/`NaN` 在累加处钳制（一条畸形日志就能让整页 JSON 变成 null）、缺日期或负日索引不再崩页、`listSessions()` 返回非数组改为 500 而不是显示成「没有活动」 |
 | **3.2.1** | 修「全部」档的数据错误：切到这个档时头顶四个指标卡仍在请求 `/overview?window=all`，宿主不认识 `all` 就回落到 `7d`，于是标签写着「全部」、数字却是近 7 天（实测 711.7M，真实历史是 4.31B）。现在全部档的所有卡片统一由 `history` 供数。配套补了 `lifetimeModels`（全周期按模型的 token/成本），否则按模型拆分只覆盖 31 天，会和总额对不上。缓存命中率在数据不足时显示 `—` 而不是误导性的 0.0% |
 | **3.2.0** | 新增「全部」历史视图：时间档最后多一个「全部」，切过去看整个语料——历史总 token / 成本 / 有记录天数 / 总轮数，加一条按天的柱状图，底部标出实际覆盖的起止日期。它走独立端点 `/session-stats/api/history`，不占窗口那四个档的计算路径，没点开就不发请求。为让它名副其实，日活保留期从 60 天放宽到 400 天（实测语料已跨 63 天，原保留期会静默切掉最早几天） |
 | **3.1.3** | 读取失败的会话不再只报一个数字：面板顶部那条提示可以展开，列出是哪几个会话、标题是什么、失败原因分三类——读取超时（重试可能好）、日志损坏（DSH 自己也打不开，重试永远不会好）、其他。宿主侧 `overview.scan.failures` 带 `id / title / workspace / isSubagent / fromCache / reason / message`，客户端用原生 `<details>` 折叠，默认只占一行 |

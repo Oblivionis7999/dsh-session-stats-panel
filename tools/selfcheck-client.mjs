@@ -494,11 +494,13 @@ const SAMPLE_HISTORY = {
   ],
   // Lifetime totals deliberately LARGER than the day series and much larger
   // than any window, so a test can prove the KPI cards stop reading 7d.
+  // `costCNY` is the sum of the model rows INCLUDING the official-search row,
+  // which is the invariant the host now guarantees.
   totals: {
     tokens: 12_000_000,
     turns: 19,
     costCNY: 4.82,
-    sessions: 3,
+    maxDailySessions: 4,
     lifetime: {
       tokens: 4_310_801_930,
       input: 119_214_106,
@@ -506,6 +508,7 @@ const SAMPLE_HISTORY = {
       cacheRead: 4_128_602_143,
       cacheWrite: 45_707_682,
       costCNY: 2613.29,
+      turns: 61,
       searches: 12,
       searchCostCNY: 0.06,
       sessions: 239,
@@ -514,9 +517,17 @@ const SAMPLE_HISTORY = {
   },
   models: [
     { route: "a", label: "deepseek-v4.1-flash", provider: "deepseek", color: "#4dabf7", tokens: 4_000_000_000, costCNY: 2400, share: 0.9279, priceLevel: "official", vendor: "deepseek" },
-    { route: "b", label: "gpt-6-astra", provider: "openai", color: "#69db7c", tokens: 310_801_930, costCNY: 213.29, share: 0.0721, priceLevel: "official", vendor: "openai" },
+    { route: "b", label: "gpt-6-astra", provider: "openai", color: "#69db7c", tokens: 310_801_930, costCNY: 213.23, share: 0.0721, priceLevel: "official", vendor: "openai" },
+    // The synthetic per-request row the host appends when searches > 0. It has
+    // no tokens, so it must not be folded into the token donut or the bars.
+    { route: "official/server-tool-search", model: "server-tool-search", provider: "official", label: "官方搜索", color: OTHER_COLOR, tokens: 0, costCNY: 0.06, share: 0, costsOnly: true, priced: true, priceLevel: "official", vendor: "deepseek", searches: 12 },
   ],
-  peakDay: { date: "2026-11-02", tokens: 9_000_000 },
+  peakDay: { date: "2026-11-02", tokens: 9_000_000, sessions: 4 },
+  // Rankings over the whole corpus. Their names differ from SAMPLE_HEAVY's so a
+  // test can prove "all" mode stopped reading the windowed chunk.
+  toolLeaderboard: [{ name: "history-only-tool", count: 99, lastCalledAt: HEAVY_NOW - 1_000, errorCount: 0, successRate: 1, avgMs: 42 }],
+  commandLeaderboard: [{ program: "history-only-cmd", count: 7, lastCalledAt: HEAVY_NOW - 1_000 }],
+  skillLeaderboard: [{ name: "history-only-skill", count: 3, lastCalledAt: HEAVY_NOW - 1_000 }],
 };
 
 /**
@@ -1455,7 +1466,7 @@ check(
 );
 
 check(
-  "the all-history tab renders a day series with its own totals and coverage",
+  "the all-history card reads the same lifetime rollup as the KPI row",
   () => {
     const view = renderPage({
       windowKey: "all",
@@ -1467,9 +1478,16 @@ check(
     const card = findNodes(view.tree, (node) => node.props["data-testid"] === "ssp-history");
     assert.equal(card.length, 1, "exactly one history card");
     assert.ok(view.text.some((value) => value.includes("全部历史")), "the card is titled");
-    assert.ok(view.text.some((value) => value.includes("12M")), "lifetime tokens are shown");
-    assert.ok(view.text.some((value) => value.includes("¥4.82")), "lifetime cost is shown");
-    assert.ok(view.text.some((value) => value.includes("3")), "the active-day count is shown");
+    const cell = (className) =>
+      findNodes(card[0], (node) => String(node.props.className ?? "").includes(className)).map((node) =>
+        (node.props.children ?? []).flat(Infinity).filter((value) => typeof value === "string" || typeof value === "number").join(""),
+      );
+    // The regression: these four cells read the day-series sum while the KPI
+    // cards read the lifetime rollup, so the same page showed "总成本 ¥4.82"
+    // above "预估成本 ¥2613.29" — one search fee and (for a corpus older than
+    // the activity horizon) the clipped tail apart.
+    assert.deepEqual(cell("ssp-history-cell-value"), ["4.31B", "¥2613.3", "3", "61"]);
+    assert.ok(view.text.includes("¥2613.3"), "the KPI row and the history card agree on the cost");
     // One bar per active day, scaled to the busiest day.
     const bars = findNodes(view.tree, (node) => String(node.props.className ?? "").includes("ssp-history-bar"));
     assert.equal(bars.length, 3, "one bar per active day");
@@ -1480,6 +1498,139 @@ check(
     assert.ok(view.text.some((value) => value.includes("2026-11-03")), "coverage end is printed");
   },
   "history card",
+);
+
+check(
+  "the all-history view keeps the two cost bases the windowed payload defines",
+  () => {
+    // `costCNY` is what the model rows add up to; `costCNYTotal` adds the flat
+    // per-request search fee. Reading the search-inclusive figure back as the
+    // row total made "total cost" mean something different on every tab.
+    const view = renderPage({
+      windowKey: "all",
+      overview: SAMPLE_OVERVIEW,
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+      history: SAMPLE_HISTORY,
+    });
+    // 2400 + 213.23 = 2613.23 for the rows, 2613.29 with the ¥0.06 search fee.
+    assert.ok(view.text.includes("¥2613.2"), `the model-row cost is shown (got ${view.text.filter((v) => v.includes("2613")).join(" | ")})`);
+    assert.ok(view.text.includes("¥2613.3"), "the search-inclusive total is shown");
+  },
+  "costCNY vs costCNYTotal",
+);
+
+check(
+  "the all-history view converts every cost in USD instead of printing $0.00",
+  () => {
+    // The regression: `historyToOverview` emitted no `costUSD` at all, so the
+    // donut legend, the model table, the bar tooltips and the DailyCard total
+    // all rendered $0.00 while the KPI card showed a real dollar amount.
+    const view = renderPage({
+      windowKey: "all",
+      currency: "USD",
+      overview: SAMPLE_OVERVIEW,
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+      history: SAMPLE_HISTORY,
+    });
+    const amounts = view.text.filter((value) => /^\$[\d.,]+$/.test(value));
+    assert.ok(amounts.length >= 5, `every cost cell renders a dollar figure (got ${JSON.stringify(amounts)})`);
+    // Only the surfaces that read a per-row `costUSD` are checked: a genuine
+    // zero in a calendar stripe is a fact, a fake zero in the composition is
+    // the bug this guards.
+    const costText = (className) =>
+      findNodes(view.tree, (node) => String(node.props.className ?? "").includes(className)).map((node) =>
+        (node.props.children ?? []).flat(Infinity).filter((value) => typeof value === "string" || typeof value === "number").join(""),
+      );
+    for (const className of ["ssp-model-legend-cost", "ssp-model-cost", "ssp-aside-sub", "ssp-donut-cost"]) {
+      // Drop the table's column header ("成本"), which shares the class-less cell.
+      const values = costText(className).filter((value) => value.startsWith("$"));
+      assert.ok(values.length > 0, `${className} renders converted amounts`);
+      assert.deepEqual(
+        values.filter((value) => value === "$0.00"),
+        [],
+        `${className} carries a real converted amount (got ${JSON.stringify(values)})`,
+      );
+    }
+    // 2613.29 CNY / 7.1 = 368.07, shown as $368.1 by the compact money rule: the
+    // donut centre and the daily card total read it from the same field.
+    assert.ok(view.text.includes("$368.1"), `the lifetime total is converted (got ${amounts.join(" | ")})`);
+    // 2400 / 7.1 = 338.03 -> $338 for the biggest model row.
+    assert.ok(amounts.includes("$338"), "the model table converts its own row");
+    // Bar tooltips carry the day cost in the display currency too.
+    assert.ok(view.text.some((value) => value.includes("tokens · $0.06")), "the bar tooltip converts");
+  },
+  "all tab USD costs",
+);
+
+check(
+  "the all-history session card reports a real per-session average",
+  () => {
+    // 4_310_801_930 / 239 = 18_037_664 → "18M". The regression printed
+    // "平均每会话 0 tokens" next to a 4.31B total because the reshaped payload
+    // carried no `avgTokensPerSession` and `formatTokens(undefined)` is "0".
+    const view = renderPage({
+      windowKey: "all",
+      overview: SAMPLE_OVERVIEW,
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+      history: SAMPLE_HISTORY,
+    });
+    assert.ok(
+      view.text.some((value) => value.includes("平均每会话 18M tokens")),
+      `the average is derived from the lifetime pair (got ${view.text.filter((v) => v.includes("平均每会话")).join(" | ")})`,
+    );
+  },
+  "all tab average",
+);
+
+check(
+  "the all-history tab ranks tools from the history payload, never the windowed one",
+  () => {
+    // The regression: the three rankings kept reading `/heavy?window=all`, which
+    // the host answered with its default window — seven days of data under an
+    // "all" heading, with nothing on the card saying so.
+    const view = renderPage({
+      windowKey: "all",
+      overview: SAMPLE_OVERVIEW,
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+      history: SAMPLE_HISTORY,
+    });
+    assert.ok(view.text.some((value) => value.includes("history-only-tool")), "the lifetime tool ranking is drawn");
+    assert.ok(view.text.some((value) => value.includes("history-only-cmd")), "the lifetime command ranking is drawn");
+    assert.ok(view.text.some((value) => value.includes("history-only-skill")), "the lifetime skill ranking is drawn");
+    assert.equal(view.text.some((value) => value.includes("win_bash")), false, "the 7-day ranking must not leak in");
+    assert.equal(view.text.some((value) => value.includes("tool-1")), false, "no windowed tool row survives");
+  },
+  "all tab rankings",
+);
+
+check(
+  "a malformed history day cannot crash the render, and a missing totals block still shows the bars",
+  () => {
+    // Edge R2: `day.date.slice(5)` threw on a day without a date and blanked the
+    // whole page. Edge R4: with `totals` gone the KPI row reported 0 while the
+    // bars still drew real heights.
+    const damaged = {
+      ...SAMPLE_HISTORY,
+      totals: undefined,
+      days: [{ tokens: 5_000_000, costCNY: 1, turns: 2, sessions: 1 }, { date: "2026-11-03", tokens: 2_000_000, costCNY: 0.5, turns: 1, sessions: 1 }],
+    };
+    const view = renderPage({
+      windowKey: "all",
+      overview: SAMPLE_OVERVIEW,
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+      history: damaged,
+    });
+    const bars = findNodes(view.tree, (node) => String(node.props.className ?? "").includes("ssp-history-bar"));
+    assert.equal(bars.length, 2, "both bars render");
+    // Without a totals block the KPIs fall back to what the bars add up to.
+    assert.ok(view.text.includes("7M"), `the day-series sum stands in for the missing rollup (got ${view.text.join(" ").slice(0, 200)})`);
+  },
+  "damaged history",
 );
 
 check(

@@ -825,7 +825,7 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 		 * @param {boolean} active - whether the history view is on screen.
 		 * @returns {{status: string, data: object|null, error: string|null}} chunk state.
 		 */
-		function useHistory(key, reloadKey, active) {
+		function useHistory(reloadKey, active) {
 			const slot = useFetch(active ? HISTORY_URL : null, reloadKey);
 			if (!active) return { status: "idle", data: null, error: null };
 			return slot;
@@ -1979,6 +1979,17 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			}
 			const days = Array.isArray(data.days) ? data.days : [];
 			const totals = data.totals ?? {};
+			// The four cells answer "how much in total", the same question the KPI
+			// row answers, so they read the same lifetime rollup when the host sends
+			// one. Reading the day-series sum here instead made this card disagree
+			// with the KPI cards by one search fee (and by the clipped tail of a
+			// corpus older than the activity horizon). The bars below stay the
+			// retained day series: that is what they are able to show.
+			const lifetime = totals.lifetime !== null && typeof totals.lifetime === "object" ? totals.lifetime : null;
+			const totalTokens = lifetime === null ? Number(totals.tokens) || 0 : Number(lifetime.tokens) || 0;
+			const totalCost = lifetime === null ? Number(totals.costCNY) || 0 : Number(lifetime.costCNY) || 0;
+			const totalTurns =
+				lifetime === null ? Number(totals.turns) || 0 : Number(lifetime.turns) || Number(totals.turns) || 0;
 			const money = (cny) => (currency === "CNY" ? `¥${formatMoney(cny)}` : `$${formatMoney(cny / usdRate)}`);
 			if (days.length === 0) {
 				return h(
@@ -1997,10 +2008,10 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			const denominator = peak > 0 ? peak : 1;
 			const chartHeight = 140;
 			const summary = [
-				{ key: "tokens", label: t("history.totalTokens"), value: formatTokens(Number(totals.tokens) || 0) },
-				{ key: "cost", label: t("history.totalCost"), value: money(Number(totals.costCNY) || 0) },
+				{ key: "tokens", label: t("history.totalTokens"), value: formatTokens(totalTokens) },
+				{ key: "cost", label: t("history.totalCost"), value: money(totalCost) },
 				{ key: "days", label: t("history.activeDays"), value: String(days.length) },
-				{ key: "turns", label: t("history.totalTurns"), value: formatTokens(Number(totals.turns) || 0) },
+				{ key: "turns", label: t("history.totalTurns"), value: formatTokens(totalTurns) },
 			];
 			return h(
 				"section",
@@ -2026,23 +2037,32 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 				h(
 					"div",
 					{ className: "ssp-history-chart", style: { height: `${chartHeight}px` } },
-					days.map((day) =>
-						h("div", {
-							key: day.date,
+					days.map((day, index) => {
+						// A malformed host payload must not take the page down: an entry
+						// without a date keeps its bar but loses the label.
+						const date = typeof day?.date === "string" ? day.date : "";
+						return h("div", {
+							key: date !== "" ? date : `bar-${index}`,
 							className: "ssp-history-bar",
-							style: { height: `${Math.max(1, ((Number(day.tokens) || 0) / denominator) * chartHeight).toFixed(2)}px` },
+							style: { height: `${Math.max(1, ((Number(day?.tokens) || 0) / denominator) * chartHeight).toFixed(2)}px` },
 							title: t("history.barTip", {
-								date: day.date,
-								tokens: formatTokens(Number(day.tokens) || 0),
-								cost: money(Number(day.costCNY) || 0),
+								date: date !== "" ? date : "—",
+								tokens: formatTokens(Number(day?.tokens) || 0),
+								cost: money(Number(day?.costCNY) || 0),
 							}),
-						}),
-					),
+						});
+					}),
 				),
 				h(
 					"div",
 					{ className: "ssp-history-foot" },
-					h("span", null, `${data.coverage?.from ?? days[0].date} → ${data.coverage?.to ?? days[days.length - 1].date}`),
+					h(
+						"span",
+						null,
+						`${data.coverage?.from ?? (typeof days[0]?.date === "string" ? days[0].date : "—")} → ${
+							data.coverage?.to ?? (typeof days[days.length - 1]?.date === "string" ? days[days.length - 1].date : "—")
+						}`,
+					),
 					h("span", null, t("history.coverage", { days: Number(data.coverage?.retentionDays) || 0 })),
 				),
 			);
@@ -2412,26 +2432,49 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 		 * @returns {object} an overview-shaped payload.
 		 */
 		function historyToOverview(history, fallback, t, label) {
+			const days = Array.isArray(history?.days) ? history.days : [];
+			const models = Array.isArray(history?.models) ? history.models : [];
+			const otherColor = typeof fallback?.otherModelColor === "string" ? fallback.otherModelColor : "#868e96";
+			// `/history` is a CNY payload like every other one, so the display
+			// currency comes from the windowed chunk. Deriving `costUSD` here (rather
+			// than expecting each card to convert) keeps the donut, the model table
+			// and the bar tooltips on one rate: they all read `costUSD` directly.
+			const currency = fallback?.currency ?? { code: "CNY", symbol: "¥", usdRate: 7.1, usdSymbol: "$" };
+			const usdRate = Number(currency.usdRate) > 0 ? Number(currency.usdRate) : 7.1;
+			const usd = (cny) => {
+				const amount = Number(cny);
+				return Number.isFinite(amount) ? amount / usdRate : 0;
+			};
+			const sumOf = (list, key) => list.reduce((sum, entry) => sum + (Number(entry?.[key]) || 0), 0);
 			// A host that predates the lifetime block still sends the day-series
 			// rollup. Falling back to it keeps the cards honest (the day series is
 			// a real total, just clipped to the retention horizon) instead of
-			// showing zeros while an old host is still in memory.
-			const totalsSource = history.totals ?? {};
-			const lifetime = totalsSource.lifetime ?? totalsSource;
-			const days = Array.isArray(history.days) ? history.days : [];
-			const models = Array.isArray(history.models) ? history.models : [];
-			const tokens = Number(lifetime.tokens) || 0;
+			// showing zeros while an old host is still in memory; a payload with no
+			// `totals` at all can be rebuilt from the bars themselves.
+			const totalsSource = history?.totals !== null && typeof history?.totals === "object" ? history.totals : null;
+			const lifetime = totalsSource === null ? null : (totalsSource.lifetime ?? totalsSource);
+			const tokens = lifetime === null ? sumOf(days, "tokens") : Number(lifetime.tokens) || 0;
+			// Two cost figures, exactly as the windowed payload defines them:
+			// `costCNY` is what the model rows add up to, `costCNYTotal` also counts
+			// the flat per-request official search fee. The host's lifetime block
+			// folds the fee into `costCNY`, so it is subtracted here again — reading
+			// it back as the row total would make "总成本" mean two different things
+			// depending on which tab is open.
+			const lifetimeCost = lifetime === null ? sumOf(days, "costCNY") : Number(lifetime.costCNY) || 0;
+			const searches = Number(lifetime?.searches) || 0;
+			const searchCostCNY = Number(lifetime?.searchCostCNY) || 0;
+			const costCNY = lifetimeCost - searchCostCNY;
 			// A host without the lifetime block still sends per-model rows, and each
 			// row carries its own input / cache split. Summing those recovers the
 			// token composition and the cache-hit rate instead of showing zeros.
-			const modelInput = models.reduce((sum, model) => sum + (Number(model.input) || 0), 0);
-			const modelOutput = models.reduce((sum, model) => sum + (Number(model.output) || 0), 0);
-			const modelCacheRead = models.reduce((sum, model) => sum + (Number(model.cacheRead) || 0), 0);
-			const modelCacheWrite = models.reduce((sum, model) => sum + (Number(model.cacheWrite) || 0), 0);
-			const input = Number(lifetime.input) || modelInput;
-			const output = Number(lifetime.output) || modelOutput;
-			const cacheRead = Number(lifetime.cacheRead) || modelCacheRead;
-			const cacheWrite = Number(lifetime.cacheWrite) || modelCacheWrite;
+			const modelInput = sumOf(models, "input");
+			const modelOutput = sumOf(models, "output");
+			const modelCacheRead = sumOf(models, "cacheRead");
+			const modelCacheWrite = sumOf(models, "cacheWrite");
+			const input = Number(lifetime?.input) || modelInput;
+			const output = Number(lifetime?.output) || modelOutput;
+			const cacheRead = Number(lifetime?.cacheRead) || modelCacheRead;
+			const cacheWrite = Number(lifetime?.cacheWrite) || modelCacheWrite;
 			const composition = [
 				{ key: "cacheRead", tokens: cacheRead },
 				{ key: "input", tokens: input },
@@ -2439,7 +2482,15 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			];
 			if (cacheWrite > 0) composition.push({ key: "cacheWrite", tokens: cacheWrite });
 			for (const part of composition) part.share = tokens > 0 ? part.tokens / tokens : 0;
-			const costComposition = models
+			// `costUSD` is filled in for every row the host sent without one, so the
+			// cost card, the donut legend and the model table agree in both
+			// currencies. A missing `costUSD` used to render as a silent `$0.00`.
+			const pricedModels = models.map((model) => ({
+				...model,
+				costCNY: Number(model?.costCNY) || 0,
+				costUSD: Number.isFinite(Number(model?.costUSD)) ? Number(model.costUSD) : usd(model?.costCNY),
+			}));
+			const costComposition = pricedModels
 				.filter((model) => Number(model.costCNY) > 0)
 				.map((model) => ({
 					key: model.route,
@@ -2447,25 +2498,47 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 					label: model.label,
 					vendor: model.vendor ?? null,
 					color: model.color,
+					costsOnly: model.costsOnly === true,
 					costCNY: Number(model.costCNY) || 0,
 					share: 0,
 				}));
+			// The official search fee is a cost with no tokens behind it. A host that
+			// sends the synthetic row (current builds) already puts it in `models`;
+			// an older one does not, and the donut would then leave an unfilled tail
+			// exactly as wide as that fee.
+			if (searchCostCNY > 0 && !costComposition.some((entry) => entry.costsOnly)) {
+				costComposition.push({
+					key: "official/server-tool-search",
+					route: "official/server-tool-search",
+					label: t("models.search"),
+					vendor: "deepseek",
+					color: otherColor,
+					costsOnly: true,
+					costCNY: searchCostCNY,
+					share: 0,
+				});
+			}
 			const costTotal = costComposition.reduce((sum, entry) => sum + entry.costCNY, 0);
 			for (const entry of costComposition) entry.share = costTotal > 0 ? entry.costCNY / costTotal : 0;
 			costComposition.sort((left, right) => right.costCNY - left.costCNY);
 			const promptTotal = input + cacheRead + cacheWrite;
 			// `null` means "cannot be computed from what this payload carries"; the
 			// card renders the placeholder for it. Reporting 0.0% would claim a real
-			// miss rate, which is a different and wrong statement.
-			const lifetimeRate = Number.isFinite(Number(lifetime.cacheHitRate)) ? Number(lifetime.cacheHitRate) : null;
+			// miss rate, which is a different and wrong statement. `Number(null)` is
+			// 0, so a JSON `null` (how NaN travels over the wire) has to be rejected
+			// before the numeric check.
+			const rawRate = lifetime?.cacheHitRate;
+			const lifetimeRate =
+				rawRate === null || rawRate === undefined || !Number.isFinite(Number(rawRate)) ? null : Number(rawRate);
 			const derivedRate = promptTotal > 0 ? cacheRead / promptTotal : null;
+			const sessions = Number(lifetime?.sessions) || Number(history?.scan?.sessionsScanned) || 0;
 			return {
 				...fallback,
 				window: {
 					key: ALL_KEY,
 					granularity: "day",
 					label,
-					points: days.map((day) => day.date),
+					points: days.map((day) => (typeof day?.date === "string" ? day.date : "")),
 				},
 				totals: {
 					tokens,
@@ -2473,40 +2546,53 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 					output,
 					cacheRead,
 					cacheWrite,
-					costCNY: Number(lifetime.costCNY) || 0,
-					costCNYTotal: Number(lifetime.costCNY) || 0,
-					searches: Number(lifetime.searches) || 0,
-					searchCostCNY: Number(lifetime.searchCostCNY) || 0,
+					costCNY,
+					// Search-inclusive total: what the KPI card and the cost ring use,
+					// mirroring the windowed payload's `costCNYTotal`.
+					costCNYTotal: lifetimeCost,
+					costUSD: usd(costCNY),
+					turns: Number(lifetime?.turns) || sumOf(days, "turns"),
+					searches,
+					searchCostCNY,
 					cacheHitRate: lifetimeRate ?? derivedRate,
-					sessions: Number(lifetime.sessions) || Number(history.scan?.sessionsScanned) || 0,
+					sessions,
+					// Same rule as the windowed payload: the subtitle is an average per
+					// session, so it must be derived from that same pair of totals. The
+					// card used to print "0" next to a 4.31B total.
+					avgTokensPerSession: sessions > 0 ? Math.round(tokens / sessions) : 0,
 					events: 0,
 					unpricedModels: models.filter((model) => model.priceLevel === "unpriced").length,
 				},
-				models,
+				models: pricedModels,
 				composition,
 				costComposition,
 				// One flat bar per active day: the history endpoint keeps no
 				// per-day model split, so inventing one would be a lie.
-				daily: days.map((day) => ({
-					key: day.date,
-					label: day.date.slice(5),
-					start: 0,
-					end: 0,
-					tokens: Number(day.tokens) || 0,
-					costCNY: Number(day.costCNY) || 0,
-					searches: 0,
-					searchCostCNY: 0,
-					events: 0,
-					models: [],
-				})),
+				daily: days.map((day, index) => {
+					const date = typeof day?.date === "string" ? day.date : "";
+					const dayCost = Number(day?.costCNY) || 0;
+					return {
+						key: date !== "" ? date : `day-${index}`,
+						label: date.length >= 10 ? date.slice(5) : date,
+						start: 0,
+						end: 0,
+						tokens: Number(day?.tokens) || 0,
+						costCNY: dayCost,
+						costUSD: usd(dayCost),
+						searches: 0,
+						searchCostCNY: 0,
+						events: 0,
+						models: [],
+					};
+				}),
 				// today / yesterday are calendar-day facts, not window facts, so the
 				// windowed payload's values stay correct in "all" mode.
 				today: fallback?.today ?? null,
 				yesterday: fallback?.yesterday ?? null,
 				forecast: null,
-				scan: history.scan ?? fallback?.scan ?? null,
-				currency: fallback?.currency ?? { code: "CNY", symbol: "¥", usdRate: 7.1, usdSymbol: "$" },
-				otherModelColor: fallback?.otherModelColor ?? "#868e96",
+				scan: history?.scan ?? fallback?.scan ?? null,
+				currency,
+				otherModelColor: otherColor,
 				pricing: fallback?.pricing ?? null,
 			};
 		}
@@ -2522,11 +2608,17 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			// backed by its own endpoint, because the whole corpus does not fit in
 			// the 31-day hourly buckets the four tabs read.
 			const allMode = windowKey === ALL_KEY;
-			const overview = useOverview(windowKey, reloadKey);
+			// "all" is not a window the host can serve: it is outside `WINDOWS`, so
+			// asking for it silently fell back to the configured default. The
+			// windowed chunks stay useful in "all" mode (calendar-day facts, the
+			// 56-day heatmap, the session list), so ask for the host default
+			// explicitly instead of sending a key it will quietly rewrite.
+			const windowParam = windowKey === ALL_KEY ? null : windowKey;
+			const overview = useOverview(windowParam, reloadKey);
 			// The heavy chunk fires together with the overview one: waiting for the
 			// fast response first would serialise the two and cost the whole lead time.
-			const heavy = useHeavy(windowKey, reloadKey);
-			const history = useHistory(ALL_KEY, reloadKey, allMode);
+			const heavy = useHeavy(windowParam, reloadKey);
+			const history = useHistory(reloadKey, allMode);
 			const live = useLive();
 			// In "all" mode every card reads the reshaped history payload, so the
 			// KPI numbers and the composition charts all describe the same corpus
@@ -2562,13 +2654,27 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			const loading = data === null && overview.status !== "error";
 			// A refetch keeps the previous payload on screen; the progress bar stays
 			// up until both chunks have answered for the new window.
-			const busy = overview.status === "refreshing" || heavy.status === "refreshing";
+			const busy =
+				overview.status === "refreshing" || heavy.status === "refreshing" || (allMode && history.status === "refreshing");
 			const heavyData = heavy.data;
 			const heavyState = heavy.status === "error" ? "error" : heavyData === null || heavyData === undefined ? "loading" : "ready";
 			const heatmap = arrayOf(heavyData, "heatmap");
-			const toolBoard = arrayOf(heavyData, "toolLeaderboard");
-			const commandBoard = arrayOf(heavyData, "commandLeaderboard");
-			const skillBoard = arrayOf(heavyData, "skillLeaderboard");
+			// The three rankings follow the rest of the view: in "all" mode they come
+			// from the history payload, which is built over the whole corpus. They
+			// used to read `/heavy?window=all`, a request the host answered with its
+			// default window, so the cards were labelled as lifetime data while
+			// showing a week.
+			const rankSource = allMode ? history.data : heavyData;
+			const rankState = allMode
+				? history.status === "error"
+					? "error"
+					: rankSource === null || rankSource === undefined
+						? "loading"
+						: "ready"
+				: heavyState;
+			const toolBoard = arrayOf(rankSource, "toolLeaderboard");
+			const commandBoard = arrayOf(rankSource, "commandLeaderboard");
+			const skillBoard = arrayOf(rankSource, "skillLeaderboard");
 			const sessions = arrayOf(heavyData, "sessions");
 			return h(
 				"div",
@@ -2643,12 +2749,15 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 							),
 						),
 					),
-					overview.error === null
+					// The history chunk is the page's data source in "all" mode, so its
+					// failure belongs at page level with a retry, not only inside one card
+					// while the KPI row sits on placeholders forever.
+					overview.error === null && !(allMode && history.error !== null)
 						? null
 						: h(
 								"div",
 								{ className: "ssp-error", role: "alert" },
-								h("span", { className: "ssp-error-text" }, t("state.error", { message: overview.error })),
+								h("span", { className: "ssp-error-text" }, t("state.error", { message: overview.error ?? history.error })),
 								h(
 									"button",
 									{
@@ -2777,9 +2886,9 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 					h(
 						"section",
 						{ className: "ssp-row" },
-						h(LeaderboardCard, { t, title: t("rank.tools"), sub: t("rank.sub.tools"), entries: toolBoard, nameKey: "name", state: heavyState, rich: true }),
-						h(LeaderboardCard, { t, title: t("rank.commands"), sub: t("rank.sub.commands"), entries: commandBoard, nameKey: "program", state: heavyState }),
-						h(LeaderboardCard, { t, title: t("rank.skills"), sub: t("rank.sub.skills"), entries: skillBoard, nameKey: "name", state: heavyState }),
+						h(LeaderboardCard, { t, title: t("rank.tools"), sub: t("rank.sub.tools"), entries: toolBoard, nameKey: "name", state: rankState, rich: true }),
+						h(LeaderboardCard, { t, title: t("rank.commands"), sub: t("rank.sub.commands"), entries: commandBoard, nameKey: "program", state: rankState }),
+						h(LeaderboardCard, { t, title: t("rank.skills"), sub: t("rank.sub.skills"), entries: skillBoard, nameKey: "name", state: rankState }),
 					),
 					h(SessionListCard, {
 						t,

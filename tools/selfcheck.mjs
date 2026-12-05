@@ -40,6 +40,7 @@ import {
   UNTITLED_TITLE,
   buildCommandLeaderboard,
   buildHeatmap,
+  buildHistory,
   buildOverview,
   buildSessionList,
   buildSkillLeaderboard,
@@ -583,6 +584,7 @@ check(
       "lastPrompt",
       "lastTime",
       "lifetimeModels",
+      "searchCostCNY",
       "searches",
       "sessionId",
       "skillDaily",
@@ -1127,7 +1129,7 @@ check(
 );
 
 check(
-  "pruneSessionAggregate keeps 60 days of activity and 31 days of tool days",
+  "pruneSessionAggregate keeps the retained horizon for activity AND for the ranked days",
   () => {
     const pruned = summarizeSessionEvents(
       "session-prune",
@@ -1135,17 +1137,27 @@ check(
       { now: RICH_NOW, zoneOffset: ZONE },
     );
     const activityCutoff = dayIndexOf(RICH_NOW - MAX_DAILY_AGE_MS, ZONE);
-    const leaderboardCutoff = dayIndexOf(RICH_NOW - MAX_BUCKET_AGE_MS, ZONE);
     pruned.dailyActivity.set(activityCutoff - 1, { tokens: 5, turns: 1 });
     pruned.dailyActivity.set(activityCutoff + 1, { tokens: 4, turns: 1 });
-    pruned.toolDaily.set(leaderboardCutoff - 1, new Map([["old", { count: 1, lastCalledAt: 1 }]]));
+    // The tool/command/skill day maps follow the same horizon: the "all" view
+    // ranks them as lifetime data, so a shorter retention made the three
+    // ranking cards quietly disagree with the rest of that screen.
+    pruned.toolDaily.set(activityCutoff - 1, new Map([["old", { count: 1, lastCalledAt: 1 }]]));
+    pruned.toolDaily.set(activityCutoff + 1, new Map([["kept", { count: 1, lastCalledAt: 1 }]]));
     pruneSessionAggregate(pruned, RICH_NOW, ZONE);
-    assert.equal(pruned.dailyActivity.has(activityCutoff - 1), false, "activity older than 60 days is dropped");
+    assert.equal(pruned.dailyActivity.has(activityCutoff - 1), false, "activity older than the retention horizon is dropped");
     assert.equal(pruned.dailyActivity.has(activityCutoff + 1), true, "recent activity survives");
-    assert.equal(pruned.toolDaily.has(leaderboardCutoff - 1), false, "tool days older than 31 days are dropped");
+    assert.equal(pruned.toolDaily.has(activityCutoff - 1), false, "tool days older than the retention horizon are dropped");
+    assert.equal(pruned.toolDaily.has(activityCutoff + 1), true, "tool days inside the retention horizon survive");
     assert.equal(pruned.toolDaily.has(dayIndexOf(RICH_NOW, ZONE)), true);
+    // Hourly buckets keep the shorter window horizon: no window looks past 31d.
+    // The value is never inspected by the pruner, only the key.
+    const staleHour = hourIndexOf(RICH_NOW - MAX_BUCKET_AGE_MS) - 1;
+    pruned.hours.set(staleHour, {});
+    pruneSessionAggregate(pruned, RICH_NOW, ZONE);
+    assert.equal(pruned.hours.has(staleHour), false, "hourly buckets still drop at the 31-day window horizon");
   },
-  "60d activity / 31d tool days",
+  "activity + ranked days share the retention horizon · hours keep 31d",
 );
 
 // ---------------------------------------------------------------------------
@@ -1402,6 +1414,118 @@ check(
     assert.equal(metaRows[0].title, "只有标题");
   },
   "lifetime 4M · lastActiveAt from tool call · meta-only listed",
+);
+
+check(
+  "history: the lifetime rollup, the search row and the retained rankings tell one story",
+  () => {
+    // Every figure on the "all" screen comes from this one function, so the
+    // identities below are the only thing keeping the KPI row, the token donut
+    // and the cost donut consistent with each other.
+    const search = (seq, time) => ({ type: "web/deepseek-search-llm-request", seq, time, data: {} });
+    const toolCall = (seq, time, name, args) => ({ type: "tool/call", seq, time, data: { name, arguments: JSON.stringify(args) } });
+    const recent = summarizeSessionEvents(
+      "history-recent",
+      [
+        messageEvent({ seq: 1, time: REG_NOW - 3 * HOUR, provider: "opencode-go", model: "deepseek-v4.1-flash", input: 1 * M, output: 1 * M, cacheRead: 2 * M }),
+        { type: "turn/start", seq: 2, time: REG_NOW - 3 * HOUR, data: { turn: 1 } },
+        search(3, REG_NOW - 2 * HOUR),
+        toolCall(4, REG_NOW - 90 * 60_000, "read", {}),
+        toolCall(5, REG_NOW - 100 * DAY_MS, "win_bash", { command: "git status" }),
+      ],
+      { now: REG_NOW, zoneOffset: REG_ZONE },
+    );
+    const older = summarizeSessionEvents(
+      "history-older",
+      [
+        messageEvent({ seq: 1, time: REG_NOW - 4 * HOUR, provider: "deepseek-account", model: "deepseek-flash", input: 500_000, output: 0 }),
+        messageEvent({ seq: 2, time: REG_NOW - 100 * DAY_MS, provider: "deepseek-account", model: "deepseek-flash", input: 500_000, output: 0 }),
+        search(3, REG_NOW - 100 * DAY_MS),
+      ],
+      { now: REG_NOW, zoneOffset: REG_ZONE },
+    );
+    const history = buildHistory([recent, older], "Asia/Shanghai", REG_NOW);
+    const lifetime = history.totals.lifetime;
+    const tokenRows = history.models.filter((row) => row.costsOnly !== true);
+    const searchRow = history.models.find((row) => row.route === "official/server-tool-search");
+    // The search fee is already inside each aggregate's `costCNY`; the history
+    // must add it exactly once, as its own row, or the panel bills it twice and
+    // the cost donut silently stops adding up to its own total.
+    assert.ok(searchRow !== undefined, "the synthetic official-search row is in the history models");
+    assert.equal(searchRow.costsOnly, true);
+    assert.equal(searchRow.tokens, 0, "search carries no tokens");
+    closeTo(searchRow.costCNY, 2 * SEARCH_REQUEST_PRICE_CNY);
+    closeTo(lifetime.costCNY, tokenRows.reduce((sum, row) => sum + row.costCNY, 0) + searchRow.costCNY);
+    // The token donut and the KPI total are accumulated from the same events.
+    assert.equal(lifetime.tokens, tokenRows.reduce((sum, row) => sum + row.tokens, 0));
+    assert.equal(lifetime.searches, 2);
+    closeTo(lifetime.searchCostCNY, 2 * SEARCH_REQUEST_PRICE_CNY);
+    assert.equal(lifetime.turns, 1);
+    assert.equal(lifetime.sessions, 2);
+    closeTo(lifetime.cacheHitRate, 2 / 4); // cacheRead 2M over input 2M + cacheRead 2M
+    // Rankings span the retained corpus: a call 100 days old is still counted.
+    // A 31-day cut (never mind the host's 7-day window default) used to drop it.
+    assert.equal(history.toolLeaderboard.find((row) => row.name === "win_bash")?.count, 1);
+    assert.equal(history.commandLeaderboard.find((row) => row.program === "git")?.count, 1);
+    assert.equal(history.toolLeaderboard.find((row) => row.name === "read")?.count, 1);
+    // Per-day session counts are not additive: the peak day is reported instead
+    // of a summed `sessions` field that could only ever be 0.
+    assert.equal("sessions" in history.totals, false, "a summed session count would be a lie");
+    assert.equal(history.peakDay.sessions, 2, "both sessions were active on the peak day");
+    assert.equal(history.totals.maxDailySessions, 2);
+  },
+  "cost = models + search · tokens = model rows · rankings 100 days back",
+);
+
+check(
+  "history: a corpus with no prompt tokens reports a null hit rate, not 0%",
+  () => {
+    const searchOnly = summarizeSessionEvents("history-search-only", [{ type: "web/deepseek-search-llm-request", seq: 1, time: REG_NOW - HOUR, data: {} }], {
+      now: REG_NOW,
+      zoneOffset: REG_ZONE,
+    });
+    const history = buildHistory([searchOnly], "Asia/Shanghai", REG_NOW);
+    // 0.0% would claim every prompt token missed the cache. `null` says the
+    // denominator is zero and the card renders "—".
+    assert.equal(history.totals.lifetime.cacheHitRate, null);
+  },
+  "cacheHitRate null",
+);
+
+check(
+  "history: a corrupt counter degrades to 0 instead of turning the payload into nulls",
+  () => {
+    const base = summarizeSessionEvents(
+      "history-corrupt",
+      [messageEvent({ seq: 1, time: REG_NOW - 3 * HOUR, provider: "opencode-go", model: "deepseek-v4.1-flash", input: 1 * M, output: 0 })],
+      { now: REG_NOW, zoneOffset: REG_ZONE },
+    );
+    // `Infinity` / `NaN` would serialize as JSON null and read back as 0, so the
+    // panel would silently show zeros for a figure it could not compute.
+    const broken = { ...base, tokens: Number.POSITIVE_INFINITY, costCNY: Number.NaN };
+    broken.dailyActivity = new Map(base.dailyActivity);
+    broken.dailyActivity.set(-1e15, { tokens: 5, turns: 1, costCNY: 1 });
+    const history = buildHistory([broken], "Asia/Shanghai", REG_NOW);
+    const json = JSON.parse(JSON.stringify(history));
+    for (const [label, value] of [
+      ["totals.tokens", json.totals.tokens],
+      ["totals.costCNY", json.totals.costCNY],
+      ["lifetime.tokens", json.totals.lifetime.tokens],
+      ["lifetime.output", json.totals.lifetime.output],
+      ["peakDay", json.peakDay === null ? 0 : json.peakDay.tokens],
+    ]) {
+      assert.equal(Number.isFinite(value), true, `${label} stays a finite number (got ${JSON.stringify(value)})`);
+    }
+    assert.equal(json.totals.lifetime.tokens, 0, "an unreadable counter is 0, never Infinity");
+    // A day index far below the epoch cannot be formatted; it is dropped, and
+    // the function stays total instead of throwing a RangeError.
+    assert.equal(
+      json.days.every((day) => /^\d{4}-\d{2}-\d{2}$/.test(day.date)),
+      true,
+      `every retained day renders a real date (got ${JSON.stringify(json.days.map((day) => day.date))})`,
+    );
+  },
+  "Infinity -> 0 · negative day dropped",
 );
 
 check(

@@ -864,6 +864,67 @@ check(
 );
 
 check(
+  "history: lifetime cost is the model rows plus the search row exactly once, and tokens match those rows",
+  () => {
+    const lifetime = history.totals.lifetime;
+    assert.equal(typeof lifetime, "object", "the lifetime block the KPI cards read is present");
+    for (const key of ["tokens", "input", "output", "cacheRead", "cacheWrite", "costCNY", "turns", "searches", "searchCostCNY", "sessions"]) {
+      assert.equal(Number.isFinite(lifetime[key]), true, `lifetime.${key} is a finite number`);
+    }
+    // `cacheHitRate` is either a real ratio or null; 0 would claim a measured
+    // 100% miss rate for a corpus that simply has no prompt tokens.
+    assert.ok(lifetime.cacheHitRate === null || Number.isFinite(lifetime.cacheHitRate), "the hit rate is null or a number");
+    const tokenRows = history.models.filter((row) => row.costsOnly !== true);
+    const searchRows = history.models.filter((row) => row.costsOnly === true);
+    const modelCost = tokenRows.reduce((sum, row) => sum + row.costCNY, 0);
+    const searchCost = searchRows.reduce((sum, row) => sum + row.costCNY, 0);
+    // Search is billed per request and already sits inside each aggregate's
+    // costCNY; the history adds it back once. Adding it twice was the bug.
+    assert.ok(
+      Math.abs(lifetime.costCNY - (modelCost + searchCost)) < 1e-3,
+      `lifetime cost ${lifetime.costCNY} must equal models ${modelCost} + search ${searchCost}`,
+    );
+    assert.equal(
+      lifetime.tokens,
+      tokenRows.reduce((sum, row) => sum + row.tokens, 0),
+      "the token donut and the KPI total come from the same events",
+    );
+    for (const row of searchRows) {
+      assert.equal(row.tokens, 0, "the search row carries no tokens");
+      assert.equal(row.route, "official/server-tool-search");
+    }
+    // A summed session count can only ever be 0 (one session spans many days),
+    // so the payload reports the peak day instead of a field nobody can use.
+    assert.equal("sessions" in history.totals, false, "no dead totals.sessions field");
+    assert.equal(Number.isFinite(history.totals.maxDailySessions), true, "the busiest day's session count is reported");
+    if (history.peakDay !== null) assert.equal(Number.isFinite(history.peakDay.sessions), true, "peakDay names its session count");
+  },
+  `lifetime ¥${history.totals.lifetime.costCNY} · ${history.models.length} rows`,
+);
+
+check(
+  "history: the three rankings ship with the payload and cover more than one window",
+  () => {
+    for (const key of ["toolLeaderboard", "commandLeaderboard", "skillLeaderboard"]) {
+      assert.equal(Array.isArray(history[key]), true, `${key} is an array`);
+      assert.ok(history[key].length <= 20, `${key} is capped`);
+      for (const row of history[key]) {
+        assert.equal(Number.isFinite(row.count), true, `${key} rows carry a count`);
+        assert.equal(row.count > 0, true, `${key} rows are counts, not placeholders`);
+      }
+    }
+    // These come from the same aggregates the day series sums, not from a
+    // window: the "all" view used to read `/heavy?window=all`, which the host
+    // answered with its default window under an "all" heading.
+    assert.ok(
+      history.toolLeaderboard.length > 0 || history.commandLeaderboard.length > 0,
+      "the corpus has at least one ranked call",
+    );
+  },
+  `${history.toolLeaderboard.length}/${history.commandLeaderboard.length}/${history.skillLeaderboard.length} rows`,
+);
+
+check(
   "history: route rejects a non-loopback Host and a non-GET method",
   () => {
     // Same fence as every other route: the history payload exposes the same
