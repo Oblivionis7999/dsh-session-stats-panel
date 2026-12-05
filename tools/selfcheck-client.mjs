@@ -1560,6 +1560,12 @@ check(
     assert.ok(amounts.includes("$338"), "the model table converts its own row");
     // Bar tooltips carry the day cost in the display currency too.
     assert.ok(view.text.some((value) => value.includes("tokens · $0.06")), "the bar tooltip converts");
+    // The KPI cost card's search-fee sub-line is CNY in the payload: it needs the
+    // same conversion, otherwise a ¥0.06 fee is announced as $0.06.
+    assert.ok(
+      view.text.some((value) => value.includes("含官方搜索 12 次 $0.01")),
+      `the search fee in the KPI sub-line is converted (got ${view.text.filter((v) => v.includes("官方搜索")).join(" | ")})`,
+    );
   },
   "all tab USD costs",
 );

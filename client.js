@@ -2803,7 +2803,10 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 											" · " +
 											t("card.cost.search", {
 												count: searches,
-												cost: `${symbol}${formatMoney(searchCost)}`,
+												// `searchCost` is CNY. The symbol follows the selected
+												// currency, so the amount must be converted too —
+												// "$2.73" for a ¥2.73 fee overstated it by the rate.
+												cost: `${symbol}${formatMoney(displayMoney(searchCost, currency, usdRate))}`,
 											})
 										: t("card.cost.sub"),
 						}),
