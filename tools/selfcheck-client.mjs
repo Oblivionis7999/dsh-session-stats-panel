@@ -492,7 +492,30 @@ const SAMPLE_HISTORY = {
     { date: "2026-11-02", day: 2, tokens: 9_000_000, turns: 11, sessions: 4, costCNY: 3.5 },
     { date: "2026-11-03", day: 3, tokens: 2_000_000, turns: 5, sessions: 3, costCNY: 0.9 },
   ],
-  totals: { tokens: 12_000_000, turns: 19, costCNY: 4.82 },
+  // Lifetime totals deliberately LARGER than the day series and much larger
+  // than any window, so a test can prove the KPI cards stop reading 7d.
+  totals: {
+    tokens: 12_000_000,
+    turns: 19,
+    costCNY: 4.82,
+    sessions: 3,
+    lifetime: {
+      tokens: 4_310_801_930,
+      input: 119_214_106,
+      output: 17_277_999,
+      cacheRead: 4_128_602_143,
+      cacheWrite: 45_707_682,
+      costCNY: 2613.29,
+      searches: 12,
+      searchCostCNY: 0.06,
+      sessions: 239,
+      cacheHitRate: 0.9623,
+    },
+  },
+  models: [
+    { route: "a", label: "deepseek-v4.1-flash", provider: "deepseek", color: "#4dabf7", tokens: 4_000_000_000, costCNY: 2400, share: 0.9279, priceLevel: "official", vendor: "deepseek" },
+    { route: "b", label: "gpt-6-astra", provider: "openai", color: "#69db7c", tokens: 310_801_930, costCNY: 213.29, share: 0.0721, priceLevel: "official", vendor: "openai" },
+  ],
   peakDay: { date: "2026-11-02", tokens: 9_000_000 },
 };
 
@@ -1406,6 +1429,29 @@ check(
     );
   },
   "partial hint legacy",
+);
+
+check(
+  "the all-history tab drives the KPI cards from lifetime totals, not the window payload",
+  () => {
+    // The regression this guards: switching to "all" used to keep the KPI row
+    // on `windowKey=all`, which the host silently degraded to 7d — so the tab
+    // said "all" while the cards showed a week. The two payloads below are
+    // deliberately far apart (7d totals vs a 4.3B lifetime) so any leak shows.
+    const view = renderPage({
+      windowKey: "all",
+      overview: SAMPLE_OVERVIEW,
+      live: SAMPLE_LIVE,
+      heavy: SAMPLE_HEAVY,
+      history: SAMPLE_HISTORY,
+    });
+    const text = view.text.join("\n");
+    assert.ok(text.includes("4.31B"), `KPI shows the lifetime total (got: ${view.text.filter((v) => /M|B/.test(v)).slice(0, 6).join(" | ")})`);
+    assert.ok(!text.includes("764.9M"), "the 7d window total must not leak into the all tab");
+    // Cost and session count follow the same lifetime source.
+    assert.ok(text.includes("2.6K") || text.includes("2613"), "lifetime cost is shown");
+  },
+  "all tab uses lifetime KPIs",
 );
 
 check(

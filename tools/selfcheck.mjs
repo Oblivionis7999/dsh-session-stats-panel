@@ -564,7 +564,9 @@ check(
   "K-line removed: session aggregate keeps hourly buckets only",
   () => {
     const shape = summarizeSessionEvents("session-shape", events, { pricing, now: NOW });
-    // Exact key set: re-adding minutes/quarters/tape (or another K-line bucket) fails.
+    // Exact key set: re-adding minutes/quarters/tape (or another K-line bucket)
+    // fails. `lifetimeModels` is the one addition since then: it carries the
+    // whole-history per-route totals that the pruned hourly buckets cannot.
     assert.deepEqual(Object.keys(shape).sort(), [
       "cacheRead",
       "cacheWrite",
@@ -580,6 +582,7 @@ check(
       "lastEventTime",
       "lastPrompt",
       "lastTime",
+      "lifetimeModels",
       "searches",
       "sessionId",
       "skillDaily",
@@ -591,6 +594,7 @@ check(
       "workspace",
     ]);
     assert.ok(shape.hours instanceof Map);
+    assert.ok(shape.lifetimeModels instanceof Map, "lifetime per-route totals are a Map");
     for (const key of ["minutes", "quarters", "tape"]) {
       assert.equal(Object.hasOwn(shape, key), false, `aggregate.${key} must be gone`);
     }

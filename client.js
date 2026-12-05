@@ -2395,6 +2395,122 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 		//#endregion
 
 		//#region page
+		/**
+		 * Reshape the whole-history payload into the windowed overview's shape.
+		 *
+		 * Every card below reads one `data` object with `window` / `totals` /
+		 * `models` / `daily` / `composition`, so "all" mode synthesises that same
+		 * contract from lifetime totals instead of teaching each component about a
+		 * second payload format. Fields the history endpoint cannot provide (the
+		 * per-model split inside one day) are left empty rather than faked; the
+		 * daily chart falls back to its flat-bar branch.
+		 * @param {object} history - `/session-stats/api/history` payload.
+		 * @param {object|null} fallback - the windowed payload, used for the
+		 *   calendar-day fields (today/yesterday) that do not depend on a window.
+		 * @param {Function} t - dictionary binder.
+		 * @param {string} label - localized label for the pseudo-window.
+		 * @returns {object} an overview-shaped payload.
+		 */
+		function historyToOverview(history, fallback, t, label) {
+			// A host that predates the lifetime block still sends the day-series
+			// rollup. Falling back to it keeps the cards honest (the day series is
+			// a real total, just clipped to the retention horizon) instead of
+			// showing zeros while an old host is still in memory.
+			const totalsSource = history.totals ?? {};
+			const lifetime = totalsSource.lifetime ?? totalsSource;
+			const days = Array.isArray(history.days) ? history.days : [];
+			const models = Array.isArray(history.models) ? history.models : [];
+			const tokens = Number(lifetime.tokens) || 0;
+			// A host without the lifetime block still sends per-model rows, and each
+			// row carries its own input / cache split. Summing those recovers the
+			// token composition and the cache-hit rate instead of showing zeros.
+			const modelInput = models.reduce((sum, model) => sum + (Number(model.input) || 0), 0);
+			const modelOutput = models.reduce((sum, model) => sum + (Number(model.output) || 0), 0);
+			const modelCacheRead = models.reduce((sum, model) => sum + (Number(model.cacheRead) || 0), 0);
+			const modelCacheWrite = models.reduce((sum, model) => sum + (Number(model.cacheWrite) || 0), 0);
+			const input = Number(lifetime.input) || modelInput;
+			const output = Number(lifetime.output) || modelOutput;
+			const cacheRead = Number(lifetime.cacheRead) || modelCacheRead;
+			const cacheWrite = Number(lifetime.cacheWrite) || modelCacheWrite;
+			const composition = [
+				{ key: "cacheRead", tokens: cacheRead },
+				{ key: "input", tokens: input },
+				{ key: "output", tokens: output },
+			];
+			if (cacheWrite > 0) composition.push({ key: "cacheWrite", tokens: cacheWrite });
+			for (const part of composition) part.share = tokens > 0 ? part.tokens / tokens : 0;
+			const costComposition = models
+				.filter((model) => Number(model.costCNY) > 0)
+				.map((model) => ({
+					key: model.route,
+					route: model.route,
+					label: model.label,
+					vendor: model.vendor ?? null,
+					color: model.color,
+					costCNY: Number(model.costCNY) || 0,
+					share: 0,
+				}));
+			const costTotal = costComposition.reduce((sum, entry) => sum + entry.costCNY, 0);
+			for (const entry of costComposition) entry.share = costTotal > 0 ? entry.costCNY / costTotal : 0;
+			costComposition.sort((left, right) => right.costCNY - left.costCNY);
+			const promptTotal = input + cacheRead + cacheWrite;
+			// `null` means "cannot be computed from what this payload carries"; the
+			// card renders the placeholder for it. Reporting 0.0% would claim a real
+			// miss rate, which is a different and wrong statement.
+			const lifetimeRate = Number.isFinite(Number(lifetime.cacheHitRate)) ? Number(lifetime.cacheHitRate) : null;
+			const derivedRate = promptTotal > 0 ? cacheRead / promptTotal : null;
+			return {
+				...fallback,
+				window: {
+					key: ALL_KEY,
+					granularity: "day",
+					label,
+					points: days.map((day) => day.date),
+				},
+				totals: {
+					tokens,
+					input,
+					output,
+					cacheRead,
+					cacheWrite,
+					costCNY: Number(lifetime.costCNY) || 0,
+					costCNYTotal: Number(lifetime.costCNY) || 0,
+					searches: Number(lifetime.searches) || 0,
+					searchCostCNY: Number(lifetime.searchCostCNY) || 0,
+					cacheHitRate: lifetimeRate ?? derivedRate,
+					sessions: Number(lifetime.sessions) || Number(history.scan?.sessionsScanned) || 0,
+					events: 0,
+					unpricedModels: models.filter((model) => model.priceLevel === "unpriced").length,
+				},
+				models,
+				composition,
+				costComposition,
+				// One flat bar per active day: the history endpoint keeps no
+				// per-day model split, so inventing one would be a lie.
+				daily: days.map((day) => ({
+					key: day.date,
+					label: day.date.slice(5),
+					start: 0,
+					end: 0,
+					tokens: Number(day.tokens) || 0,
+					costCNY: Number(day.costCNY) || 0,
+					searches: 0,
+					searchCostCNY: 0,
+					events: 0,
+					models: [],
+				})),
+				// today / yesterday are calendar-day facts, not window facts, so the
+				// windowed payload's values stay correct in "all" mode.
+				today: fallback?.today ?? null,
+				yesterday: fallback?.yesterday ?? null,
+				forecast: null,
+				scan: history.scan ?? fallback?.scan ?? null,
+				currency: fallback?.currency ?? { code: "CNY", symbol: "¥", usdRate: 7.1, usdSymbol: "$" },
+				otherModelColor: fallback?.otherModelColor ?? "#868e96",
+				pricing: fallback?.pricing ?? null,
+			};
+		}
+
 		/** The stats layout: the panel's only view. */
 		function StatsView(props) {
 			const t = typeof props.t === "function" ? props.t : (key) => key;
@@ -2412,7 +2528,14 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 			const heavy = useHeavy(windowKey, reloadKey);
 			const history = useHistory(ALL_KEY, reloadKey, allMode);
 			const live = useLive();
-			const data = overview.data;
+			// In "all" mode every card reads the reshaped history payload, so the
+			// KPI numbers and the composition charts all describe the same corpus
+			// instead of silently falling back to the host's default window.
+			const historyView =
+				allMode && history.data !== null
+					? historyToOverview(history.data, overview.data, t, t("window.all"))
+					: null;
+			const data = allMode ? historyView : overview.data;
 			const totals = data !== null && data.totals ? data.totals : null;
 			const effectiveWindow = windowKey ?? (data !== null && data.window && data.window.key ? data.window.key : "7d");
 			const symbol = currency === "CNY" ? "¥" : "$";
@@ -2588,7 +2711,10 @@ body[data-ds-dark-theme] .ssp-rate-warn{background:rgba(242,193,78,.2);color:#f2
 						h(StatCard, {
 							icon: h(CacheIcon, { size: 14 }),
 							title: t("card.cache"),
-							value: totals === null ? placeholder : formatPercent(totals.cacheHitRate),
+							value:
+								totals === null || totals.cacheHitRate === null || totals.cacheHitRate === undefined
+									? placeholder
+									: formatPercent(totals.cacheHitRate),
 							unit: null,
 							sub:
 								totals === null

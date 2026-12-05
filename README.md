@@ -10,7 +10,7 @@
   <p><b>零第三方依赖</b> · 图表全是手写 SVG · 只读本机会话日志，不上传</p>
 
   <p>
-    <a href="https://www.npmjs.com/package/dsh-session-stats-panel"><img src="https://img.shields.io/badge/version-3.2.0-12b886" alt="Version"></a>
+    <a href="https://www.npmjs.com/package/dsh-session-stats-panel"><img src="https://img.shields.io/badge/version-3.2.1-12b886" alt="Version"></a>
     <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.1--rc.5-12b886" alt="DSH">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/Oblivionis7999/dsh-session-stats-panel?color=12b886" alt="License"></a>
     <a href="https://github.com/Oblivionis7999/dsh-session-stats-panel/stargazers"><img src="https://img.shields.io/github/stars/Oblivionis7999/dsh-session-stats-panel?color=12b886" alt="Stars"></a>
@@ -241,6 +241,7 @@ dsh-session-stats-panel/
 
 | 版本 | 主要改动 |
 | --- | --- |
+| **3.2.1** | 修「全部」档的数据错误：切到这个档时头顶四个指标卡仍在请求 `/overview?window=all`，宿主不认识 `all` 就回落到 `7d`，于是标签写着「全部」、数字却是近 7 天（实测 711.7M，真实历史是 4.31B）。现在全部档的所有卡片统一由 `history` 供数。配套补了 `lifetimeModels`（全周期按模型的 token/成本），否则按模型拆分只覆盖 31 天，会和总额对不上。缓存命中率在数据不足时显示 `—` 而不是误导性的 0.0% |
 | **3.2.0** | 新增「全部」历史视图：时间档最后多一个「全部」，切过去看整个语料——历史总 token / 成本 / 有记录天数 / 总轮数，加一条按天的柱状图，底部标出实际覆盖的起止日期。它走独立端点 `/session-stats/api/history`，不占窗口那四个档的计算路径，没点开就不发请求。为让它名副其实，日活保留期从 60 天放宽到 400 天（实测语料已跨 63 天，原保留期会静默切掉最早几天） |
 | **3.1.3** | 读取失败的会话不再只报一个数字：面板顶部那条提示可以展开，列出是哪几个会话、标题是什么、失败原因分三类——读取超时（重试可能好）、日志损坏（DSH 自己也打不开，重试永远不会好）、其他。宿主侧 `overview.scan.failures` 带 `id / title / workspace / isSubagent / fromCache / reason / message`，客户端用原生 `<details>` 折叠，默认只占一行 |
 | **3.1.2** | 修全仓审计的 4 条问题：非法 `window` 不再返回空数据（如 `?window=__proto__` 回落到默认档）；读不出来的会话会在面板上提示「N 个活跃会话暂未计入」，不再静默少算；模型超过 10 个时「其他」桶不再把搜索费重复计一次；QA 脚本落盘前对 token 打码。价目刷新到 `vendor-official-2026-11-16`：补上 GPT-6 Astra，以及 Claude Fable 5.2 / Mythos 5.x / Opus 5 / Opus 4.5–4.8 / Sonnet 5 / Haiku 4.5；Claude 的兜底匹配按代号收窄，避免 Opus 5 被算成 5.5 的价 |
