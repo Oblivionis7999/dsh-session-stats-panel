@@ -211,6 +211,8 @@ npm run selfcheck
 | `client.js`、`locale/*.json`（浏览器） | 刷新页面就行，客户端插件会自动热更新（HMR） |
 | `cordis.patch.yml`（配置 / 挂载） | 重启 DSH |
 
+> 接手维护、交接、或者只是想弄清「全部」档的数字为什么这么算：看 [docs/HANDOVER.md](docs/HANDOVER.md)。那里有当前状态、数据口径的两套分母、验证脚本清单和踩坑记录。
+
 ## 目录结构
 
 ```text

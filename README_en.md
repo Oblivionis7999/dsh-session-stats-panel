@@ -210,6 +210,8 @@ What a change needs to show up:
 | `client.js`, `locale/*.json` (browser) | Just refresh the page; client plugins hot-reload |
 | `cordis.patch.yml` (config, mounting) | Restart DSH |
 
+> Taking over maintenance, or wondering how the "all" tab arrives at its numbers: see [docs/HANDOVER.md](docs/HANDOVER.md) (Chinese). It covers the current state, the two aggregation horizons, the verification scripts and the traps already hit.
+
 ## Project layout
 
 ```text
