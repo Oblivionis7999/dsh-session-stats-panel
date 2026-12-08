@@ -30,6 +30,8 @@
     "icon.svg",
     "README.md",
     "README_en.md",
+    "AGENTS.md",
+    "MAINTAINING.md",
     "tools/selfcheck.mjs",
     "tools/selfcheck-host.mjs",
     "tools/selfcheck-client.mjs",

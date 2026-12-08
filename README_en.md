@@ -210,7 +210,7 @@ What a change needs to show up:
 | `client.js`, `locale/*.json` (browser) | Just refresh the page; client plugins hot-reload |
 | `cordis.patch.yml` (config, mounting) | Restart DSH |
 
-> Taking over maintenance, or wondering how the "all" tab arrives at its numbers: see [docs/HANDOVER.md](docs/HANDOVER.md) (Chinese). It covers the current state, the two aggregation horizons, the verification scripts and the traps already hit.
+> Taking over maintenance: [MAINTAINING.md](MAINTAINING.md) for humans (architecture, why the numbers are what they are, release process); [AGENTS.md](AGENTS.md) for coding agents working in this repo (invariants that must not break, symptom → cause table, off-limits list). The wire contract lives in [docs/API.md](docs/API.md). Both handover docs are Chinese.
 
 ## Project layout
 

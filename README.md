@@ -211,7 +211,7 @@ npm run selfcheck
 | `client.js`、`locale/*.json`（浏览器） | 刷新页面就行，客户端插件会自动热更新（HMR） |
 | `cordis.patch.yml`（配置 / 挂载） | 重启 DSH |
 
-> 接手维护、交接、或者只是想弄清「全部」档的数字为什么这么算：看 [docs/HANDOVER.md](docs/HANDOVER.md)。那里有当前状态、数据口径的两套分母、验证脚本清单和踩坑记录。
+> 接手维护：人类读 [MAINTAINING.md](MAINTAINING.md)（架构、数据口径、决策记录、发布流程）；在这个仓库里干活的 AI agent 读 [AGENTS.md](AGENTS.md)（不许破坏的六条不变量、症状→根因、禁区）。接口契约在 [docs/API.md](docs/API.md)。
 
 ## 目录结构
 
@@ -235,6 +235,8 @@ dsh-session-stats-panel/
 │  ├─ selfcheck.mjs       # 核心自检
 │  ├─ selfcheck-host.mjs  # 宿主路由自检
 │  └─ selfcheck-client.mjs# 客户端渲染自检
+├─ AGENTS.md              # 给 AI agent 的操作手册（不变量、症状→根因、禁区）
+├─ MAINTAINING.md         # 维护者手册（架构、口径、决策记录、发布流程）
 ├─ README.md / README_en.md
 └─ LICENSE
 ```
